@@ -157,6 +157,7 @@ func _process(delta: float) -> void:
 			_rolling[i] = false
 			_dice[i].snap_to(_landing[i])
 			_bounce(_dice[i])
+			Audio.play(Audio.Sound.DICE)
 
 
 # ---------- khay ----------
@@ -177,6 +178,12 @@ func open_tray(faces: Array) -> void:
 	_tray.modulate.a = 0.0
 	create_tween().tween_property(_tray, "modulate:a", 1.0, 0.15)
 	_move_foe(FOE_BACK, FOE_BACK_SCALE)
+
+
+## Trận xong thì banner lượt không được lấp ló sau màn kết quả.
+func clear_banner() -> void:
+	_banner.hide()
+	_banner_side = -1
 
 
 func close_tray() -> void:
@@ -263,6 +270,9 @@ func announce(mine: bool) -> void:
 	if side == _banner_side:
 		return
 	_banner_side = side
+	_banner.show()
+	if mine:
+		Audio.play(Audio.Sound.TURN)
 
 	var tween := create_tween().set_trans(Tween.TRANS_QUAD)
 	tween.tween_property(_banner, "scale:y", 0.0, 0.1).set_ease(Tween.EASE_IN)
@@ -316,6 +326,7 @@ func play(before: Dictionary, state: Dictionary, me: int) -> void:
 			var power: int = [0, 6, 4, 5, 8, 3, 0][ids[index]]
 			if ids[index] == 6:
 				_shout("BOOM!")
+				Audio.play(Audio.Sound.BOMB)
 				await _wait(0.45)
 				continue
 			if power == 0:
@@ -325,6 +336,7 @@ func play(before: Dictionary, state: Dictionary, me: int) -> void:
 
 	await _wait(0.35)
 	close_tray()
+	_sound_poison(fighters, state, me)
 	show_state(state, me)
 	await _wait(0.3)
 
@@ -343,11 +355,48 @@ func _strike(id: int, amount: int, from: Vector2, side: int, fighters: Array, ac
 	number.queue_free()
 	icon.queue_free()
 
-	_apply(id, amount, fighters, actor)
 	var hurt := actor if own else 1 - actor
+	var hp := int(fighters[hurt].hp)
+	_apply(id, amount, fighters, actor)
 	set_bars(hit_side, fighters[hurt])
+	_sound(id, hit_side, int(fighters[hurt].hp) < hp)
 	_effect(id, to, side)
 	await _wait(0.18)
+
+
+## Sword, magic, shield, heal, poison. Đòn làm mất máu thì thêm tiếng của bên trúng,
+## đòn bị khiên đỡ hết thì nghe tiếng khiên.
+func _sound(id: int, hit_side: int, bled: bool) -> void:
+	match id:
+		1:
+			Audio.play(Audio.Sound.SLASH)
+		2:
+			Audio.play(Audio.Sound.MAGIC)
+		3:
+			Audio.play(Audio.Sound.GUARD)
+		4:
+			Audio.play(Audio.Sound.HEAL)
+		5:
+			Audio.play(Audio.Sound.POISON)
+	if id > 2:
+		return
+	if bled:
+		_cry(hit_side)
+	else:
+		Audio.play(Audio.Sound.GUARD)
+
+
+func _cry(side: int) -> void:
+	Audio.play(Audio.Sound.HURT if side == 0 else Audio.Sound.MONSTER)
+
+
+## Độc trừ máu đầu lượt sau, không nằm trong các bước vừa diễn.
+func _sound_poison(fighters: Array, state: Dictionary, me: int) -> void:
+	for player in 2:
+		if int(state.players[player].hp) >= int(fighters[player].hp):
+			continue
+		Audio.play(Audio.Sound.POISON)
+		_cry(0 if player == me else 1)
 
 
 func _apply(id: int, amount: int, fighters: Array, actor: int) -> void:

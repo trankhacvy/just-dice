@@ -74,6 +74,7 @@ static func hit(parent: Node, rect: Rect2, action: Callable) -> Button:
 	node.size = rect.size
 	for state in ["normal", "hover", "pressed", "disabled", "focus"]:
 		node.add_theme_stylebox_override(state, StyleBoxEmpty.new())
+	node.pressed.connect(Audio.play.bind(Audio.Sound.CLICK))
 	node.pressed.connect(action)
 	parent.add_child(node)
 	return node
@@ -91,6 +92,7 @@ static func button(parent: Node, texture: Texture2D, rect: Rect2, text: String, 
 	node.pivot_offset = rect.size / 2
 	node.disabled = disabled
 	node.modulate = Color(0.55, 0.5, 0.5) if disabled else Color.WHITE
+	node.pressed.connect(Audio.play.bind(Audio.Sound.CLICK))
 	node.pressed.connect(action)
 	node.button_down.connect(func(): press(node, PRESS_SCALE))
 	node.button_up.connect(func(): press(node, 1.0))

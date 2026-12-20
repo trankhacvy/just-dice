@@ -37,6 +37,8 @@ var _poll := 0.0
 var _idle := 0.0
 var _waiting := 0.0
 var _copied := false
+## Trận đã phát tiếng kết thúc.
+var _jingled := ""
 ## Việc tự động đã làm, để không lặp lại khi nó thất bại.
 var _tried := {}
 
@@ -131,6 +133,7 @@ func _poor(amount: float) -> bool:
 func _apply() -> void:
 	var state = snap.match
 	if state == null:
+		Audio.music(Audio.Track.MENU)
 		shown = {}
 		_tried = {}
 		picked = -1
@@ -150,6 +153,10 @@ func _apply() -> void:
 	var phase := int(state.phase)
 	var fighting: bool = state.joined and phase >= Phase.TURN_START
 	_fight.visible = fighting
+	if phase == Phase.FINISHED:
+		_jingle(state)
+	else:
+		Audio.music(Audio.Track.BATTLE if fighting else Audio.Track.MENU)
 	if fighting:
 		_update_fight(state)
 	shown = state
@@ -171,10 +178,24 @@ func _apply() -> void:
 		_show("fight", "%s|%d" % [key, phase], _draw_fight)
 
 
+## Nhạc dừng để nghe rõ tiếng thắng thua, một lần cho mỗi trận. Kèo huỷ và hoà thì không có.
+func _jingle(state: Dictionary) -> void:
+	Audio.music(Audio.Track.NONE)
+	if _jingled == state.id:
+		return
+	_jingled = state.id
+
+	var outcome := int(state.outcome)
+	if not state.joined or outcome == 3:
+		return
+	Audio.play(Audio.Sound.VICTORY if outcome == _me(state) + 1 else Audio.Sound.DEFEAT)
+
+
 func _update_fight(state: Dictionary) -> void:
 	var phase := int(state.phase)
 	if phase == Phase.FINISHED:
 		_fight.close_tray()
+		_fight.clear_banner()
 		_fight.show_state(state, _me(state))
 		return
 	var turn := int(state.turn)
@@ -364,6 +385,7 @@ func _draw_starting() -> void:
 	# Hai phần cược bay vào giữa rồi thành pot.
 	for from in [510.0, 885.0]:
 		_stake_coin(from, amount)
+	get_tree().create_timer(0.55).timeout.connect(Audio.play.bind(Audio.Sound.STAKE))
 	var pot := Control.new()
 	pot.position = Vector2(0, 640)
 	pot.modulate.a = 0.0
@@ -580,7 +602,8 @@ func _build_wallet(card: Control) -> void:
 	DuelUi.button(card, load("res://assets/ui/shop/button-blue.png"), Rect2(140, 500, 400, 120),
 		"COPY ADDRESS", 40, func(): _js("copy", address))
 	if snap.wallet.kind == "browser":
-		DuelUi.link(card, "Use Phantom instead", Rect2(140, 660, 400, 70), func(): _run("phantom"))
+		DuelUi.link(card, "Use Phantom instead", Rect2(140, 640, 400, 60), func(): _run("phantom"))
+	_sound_toggle(card, 705)
 
 
 func _build_menu(card: Control) -> void:
@@ -590,9 +613,16 @@ func _build_menu(card: Control) -> void:
 		DuelUi.face(card, id, Rect2(50, y, 68, 68))
 		DuelUi.label(card, DuelUi.FACE_HINTS[id], Rect2(140, y, 520, 68), 34, DuelUi.CREAM, HORIZONTAL_ALIGNMENT_LEFT)
 	DuelUi.label(card, "Three of a kind hits 2.5x", Rect2(0, 620, 680, 50), 34, DuelUi.GOLD)
-	DuelUi.link(card, "Leave match (stake stays in the pot)", Rect2(60, 690, 560, 70), func():
+	_sound_toggle(card, 670)
+	DuelUi.link(card, "Leave match (stake stays in the pot)", Rect2(60, 730, 560, 44), func():
 		sheet = Sheet.NONE
 		_run("leave"), 28)
+
+
+func _sound_toggle(card: Control, y: float) -> void:
+	DuelUi.link(card, "Sound: off" if Audio.muted else "Sound: on", Rect2(190, y, 300, 56), func():
+		Audio.toggle_mute()
+		_keys.erase(_sheet))
 
 
 func _build_dice(card: Control) -> void:

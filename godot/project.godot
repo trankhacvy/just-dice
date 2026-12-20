@@ -17,6 +17,7 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 [autoload]
 
 Data="*res://scripts/data.gd"
+Audio="*res://scripts/duel_audio.gd"
 
 [display]
 
