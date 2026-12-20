@@ -1,0 +1,216 @@
+# Dice Duel v2: architecture
+
+Status: **draft, waiting for the owner**. It builds on [product.md](product.md) and its proposals.
+
+Sections marked **today** describe the code on this branch. Sections marked **v2** are the design.
+
+## Components
+
+```mermaid
+flowchart TB
+  subgraph Client
+    G[Godot game] -- window.duel --> J[JS client]
+    A[Android app for Seeker] --> G
+  end
+  J -- lobby, money --> S[(Solana: program)]
+  J -- moves --> E[(Ephemeral Rollup: same program)]
+  S -- delegate --> E
+  E -- commit, Magic Action settle --> S
+  E -- request --> V[VRF oracle]
+  V -- callback --> E
+  E -- crank: tick every second --> E
+  S -. transactions .-> B[v2 backend: indexer, leaderboard, push]
+  J -- read --> B
+```
+
+| Component | Job | Trusted with money |
+| --- | --- | --- |
+| Program (Pinocchio) | Rules, stakes, payouts | yes |
+| Ephemeral Rollup | Runs a match, fast and without prompts | runs the result |
+| VRF | Every dice roll | decides rolls |
+| Crank | Ends idle matches, closes and pays | no, `tick` takes no signer |
+| JS client | Wallet, session key, instructions | holds the session key |
+| Godot game | Screens | no |
+| Backend (new) | Reads chain history, serves leaderboard, invites, notifications | **no**, it holds no key that moves funds |
+
+The player trusts the rollup validator to run the program honestly. The program only accepts validators on its own list.
+
+## Accounts
+
+| Account | Seeds | Today | v2 |
+| --- | --- | --- | --- |
+| Match | `match`, creator purse, match id | 230 bytes, delegated while playing | no `vs_bot`, adds a version byte and `ends_at`, closed after payout |
+| Vault | `vault`, match | both stakes, never delegated | stakes and both match costs |
+| House | `house` | pays match rent and delegation, funds the bot | pays match rent and delegation, gets match costs |
+| Purse | `purse`, owner | 32 bytes: session key | session key, expiry, stake cap |
+| Treasury | `treasury` | | fees |
+| Queue | `queue`, stake tier | | one waiting match and when it entered |
+| Identity | `identity` | signs VRF requests | same |
+
+## Instructions
+
+| Instruction | Where | Who signs | Today | v2 |
+| --- | --- | --- | --- | --- |
+| `fund` | Solana | owner | sets session | adds expiry and cap |
+| `withdraw` | Solana | owner | purse to owner | same |
+| `create`, `join` | Solana | session | stake from purse | plus match cost |
+| `enter` | Solana | session | | joins the queued match, or creates one and queues it. From the waiting creator it only refreshes the queue time |
+| `cancel` | Solana | player, or anyone when late | refunds | also clears the queue |
+| `delegate` | Solana | player | session pays, house reimburses | house pays, through our own CPI, and sets `ends_at` |
+| `start` | rollup | session | either player | only the creator, within 60 seconds of the join |
+| `pick`, `roll`, `commit`, `retry` | rollup | session | play | same, no bot |
+| `callback_randomness` | rollup | VRF identity | dice | same |
+| `tick` | rollup | none | bot, timeouts, pay | timeouts, pay |
+| `claim_timeout`, `close` | rollup or Solana | anyone, player | end, commit | same |
+| `settle` | Solana | none | pays the vault | takes fee and match costs first |
+| `close_match` | Solana | none | | returns match rent to the house |
+| `request_rescue`, `rescue` | Solana | none, when very late | | takes a match back from a dead validator |
+| `withdraw_fees` | Solana | treasury authority | | treasury out |
+
+The treasury authority is a constant in the program. On mainnet it is a multisig.
+
+## Money
+
+### Today
+
+Measured on devnet, from one match:
+
+| Item | Lamports | Who ends up paying |
+| --- | --- | --- |
+| Delegation record and metadata deposit | 3,215,520 | house |
+| of it, session fee kept at undelegation | 3,000,000 | gone |
+| of it, returned to the session key | 215,520 | **house loses it to the player** |
+| Match account rent | 921,850 | house, never recovered |
+
+The leak is a bug. A player with two wallets can play themselves, keep 215,520 lamports per match, and cost the house 0.0041 SOL each time. Devnet rent is lower than the usual mainnet rate, so compute rent from the sysvar and never from a constant.
+
+### v2
+
+```mermaid
+flowchart LR
+  PA[Purse A] -- stake + cost --> VA[Vault]
+  PB[Purse B] -- stake + cost --> VA
+  H[House] -- delegation deposit, match rent --> D[Delegation and match]
+  D -- unused deposit, match rent --> H
+  VA -- both costs --> H
+  VA -- 5% of pot --> T[Treasury]
+  VA -- rest of pot --> W[Winner purse]
+```
+
+- The house is the delegation rent payer. The unused deposit then returns to the house, not to a player.
+- The SDK builder cannot sign with a second PDA, so v2 writes the delegate CPI itself, signed with the house and match seeds.
+- Match cost is 1,500,000 lamports per player, half the session fee. The house breaks even on every match the rollup runs.
+- `cancel` and `rescue` refund stake and match cost. `settle` keeps the match cost.
+- Fee applies to a win only: `pot * 500 / 10000`, where pot is both stakes. A draw pays no fee.
+- Commit fees start at the second commit. A match commits once.
+
+The fees come from the delegation program source: session 3,000,000, commit 1,000,000. The MagicBlock docs page shows ten times less. The measured session fee matches the source.
+
+## One match
+
+```mermaid
+sequenceDiagram
+  participant A as Player A
+  participant B as Player B
+  participant S as Solana
+  participant R as Rollup
+  participant V as VRF
+  A->>S: enter (queue empty: create, queue)
+  B->>S: enter (join) + delegate
+  A->>R: start (schedules the crank)
+  R->>V: request
+  V->>R: callback: pool and first picker
+  loop six picks, snake order
+    A->>R: pick
+  end
+  loop turns, at most 30
+    A->>R: roll
+    V->>R: callback: dice
+    A->>R: commit (keep or reroll one)
+    V->>R: callback: resolve
+  end
+  R->>S: crank: commit, undelegate, settle
+  S->>A: winner is paid
+  S->>S: close_match
+```
+
+### Failure paths
+
+| Failure | Detected by | Ends as |
+| --- | --- | --- |
+| No opponent | lobby deadline, 15 minutes | `cancel`, full refund |
+| Delegated, never started | start deadline, 60 seconds | `claim_timeout`, `close`, `settle`: draw. No crank runs yet, so the client or backend must call it |
+| Match runs too long | `ends_at`, 90 minutes after delegation | draw |
+| Player idle on their move | 60 second turn deadline | that player loses |
+| Oracle silent | crank retries, then 5 minutes past the deadline | draw |
+| Magic Action does not run | `settled` still false | anyone calls `settle` |
+| Validator stops | match still delegated long after its deadline | rescue, below |
+
+### Rescue
+
+The delegation program has an exit for a silent validator: `RequestUndelegation`, then `UndelegateWithRollbackAfterTimeout` 9000 slots later, about one hour.
+
+The rollback returns the account **empty**. `rescue` therefore copies the match data, calls the delegation program, resizes the account, restores the data and refunds both players, all in one instruction. Without that, the stakes would stay in the vault for good.
+
+- Only the owner program may ask, so `request_rescue` is ours. It is allowed 30 minutes after `ends_at`.
+- A healthy validator may answer the request by committing a match in the middle of play. Past `ends_at` every match is a draw, so a losing player gains nothing by asking.
+- The request must be signed by the delegation rent payer. That is why the house must pay: the program can sign for it, so anyone can start a rescue.
+- Progress made only on the rollup is lost. Both players get refunds.
+
+**Not proven yet.** This comes from the `legacy` path of the delegation program source. The newer path there takes the session fee at delegation and has no rollback that we found. Nobody here has run either on devnet, and the Rust SDK version we use has no helper. #5 starts with two tests: the house as delegation payer, and a real rescue.
+
+## Matchmaking
+
+No server. One queue account per stake tier.
+
+1. The client reads the queue.
+2. Empty, or older than 2 minutes: `enter` creates a match and writes it into the queue.
+3. Otherwise: `enter` joins that match and clears the queue, then `delegate`, in one transaction.
+4. If two players race, one transaction fails and the client reads again.
+5. A waiting client enters again every 2 minutes, so an absent player is not matched. This moves no money.
+6. The creator starts the match. If they are gone, nobody else can, and it ends as a draw after 60 seconds. The joiner loses the match cost, not the stake.
+
+One write lock per tier limits throughput. It is far above what we expect. #25 measures it.
+
+## Session key
+
+The session stakes without prompts, so a stolen one can lose a purse: a thief plays the victim against the thief's own wallet and lets the victim time out. v2 limits this with an expiry and a total stake budget that the owner signs in `fund`. Every stake lowers the budget. A cap per match would not help, because a thief can repeat matches. Web keeps the key in `localStorage`, so the game page must run no third-party script. Android keeps it in the system keystore.
+
+## Backend
+
+A Cloudflare Worker with D1. It reads program transactions and serves:
+
+- leaderboard and season points, computed from fees paid
+- match history with each VRF transaction
+- invite records for reward display. The on-chain program pays the reward
+- push notifications
+- a sweeper that calls permissionless instructions on stuck matches, and alerts
+
+If it is down, matches and payouts still work.
+
+## Environments
+
+| | Program id | Cluster | Branch |
+| --- | --- | --- | --- |
+| Hackathon | `Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY` | devnet | `main`, frozen |
+| v2 | set in #3 | devnet | `v2` |
+| Release | new at launch | mainnet | `v2` |
+
+Validator and VRF queue addresses differ per cluster. They move from code constants to a build feature.
+
+## Decisions
+
+| Question | Choice | Why |
+| --- | --- | --- |
+| Rollup or VRF only | rollup | VRF on Solana costs about 0.0005 SOL a roll and takes a second or two. A match has about 40 |
+| Matchmaking server | none | a queue account is enough |
+| Backend | yes, read only | leaderboard and push need one |
+| UI | keep Godot | it works and exports to web and Android |
+| Android wrapper or native export | open | #13 tests both |
+| Bot on chain | remove | staked bots can be farmed, free ones drain the house |
+
+## Open
+
+- Does MagicBlock confirm the mainnet fees and validator addresses?
+- Which delegation path does mainnet run? If it takes the fee at delegation, a rescue cannot refund the match cost from the house without a loss, and the rescue may not exist.
+- Legal and store review of wagering is left to the owner.
