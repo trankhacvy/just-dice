@@ -1,4 +1,5 @@
 mod crank;
+mod delegate;
 mod lobby;
 mod money;
 mod play;
@@ -15,14 +16,14 @@ pub use tick::tick;
 
 use dice_duel_rules::{Game, Outcome, Phase, RuleError, Seat};
 use pinocchio::{
-    cpi::Signer,
+    cpi::{Seed, Signer},
     error::ProgramError,
     sysvars::{clock::Clock, Sysvar},
     AccountView, Address, ProgramResult,
 };
 use pinocchio_system::instructions::{Allocate, Assign};
 
-use crate::state::Meta;
+use crate::state::{Meta, MATCH_SEED};
 
 /// How long a player may sit on their move.
 const TURN_SECONDS: u64 = 60;
@@ -53,6 +54,32 @@ fn rule(error: RuleError) -> ProgramError {
     match error {
         RuleError::WrongPhase => Error::WrongPhase.into(),
         RuleError::BadChoice => Error::BadChoice.into(),
+    }
+}
+
+/// What the seeds of a match point into.
+struct MatchSigner {
+    creator: Address,
+    id: [u8; 8],
+    bump: [u8; 1],
+}
+
+impl MatchSigner {
+    fn of(meta: &Meta) -> Self {
+        Self {
+            creator: *meta.creator(),
+            id: meta.match_id.to_le_bytes(),
+            bump: [meta.bump],
+        }
+    }
+
+    fn seeds(&self) -> [Seed<'_>; 4] {
+        [
+            Seed::from(MATCH_SEED),
+            Seed::from(self.creator.as_ref()),
+            Seed::from(&self.id),
+            Seed::from(&self.bump),
+        ]
     }
 }
 

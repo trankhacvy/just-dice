@@ -32,6 +32,7 @@ const CALLBACK: u64 = 12;
 const TICK: u64 = 13;
 const FUND: u64 = 14;
 const WITHDRAW: u64 = 15;
+const SIGNATURE_FEE: u64 = 5_000;
 /// What a purse starts with.
 const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 
@@ -217,11 +218,16 @@ impl Duel {
     }
 
     fn delegate(&mut self, validator: Address) -> Sent {
+        let accounts = self.delegate_accounts(validator);
+        self.session_send(0, DELEGATE, &[], accounts)
+    }
+
+    fn delegate_accounts(&self, validator: Address) -> Vec<AccountMeta> {
         let (game, program) = (self.game, self.program);
         let pda = |seed: &[u8], owner: &Address| {
             Address::find_program_address(&[seed, game.as_ref()], owner).0
         };
-        let accounts = vec![
+        vec![
             AccountMeta::new(self.seats[0].session.pubkey(), true),
             AccountMeta::new(game, false),
             AccountMeta::new_readonly(program, false),
@@ -232,8 +238,17 @@ impl Duel {
             AccountMeta::new_readonly(DELEGATION, false),
             AccountMeta::new_readonly(validator, false),
             AccountMeta::new(self.house, false),
-        ];
-        self.session_send(0, DELEGATE, &[], accounts)
+        ]
+    }
+
+    /// Who the delegation program returns its deposit to.
+    fn rent_payer(&self) -> Address {
+        let seeds: &[&[u8]] = &[b"delegation-metadata", self.game.as_ref()];
+        let metadata = Address::find_program_address(seeds, &DELEGATION).0;
+        let data = self.svm.get_account(&metadata).unwrap().data;
+
+        // The last field of the metadata.
+        Address::try_from(&data[data.len() - 32..]).unwrap()
     }
 
     fn send(
@@ -783,15 +798,48 @@ fn a_player_pays_exactly_the_stake() {
 }
 
 #[test]
-fn moving_a_match_to_the_rollup_costs_the_session_only_the_fee() {
+fn the_house_pays_the_delegation_and_the_session_gains_nothing() {
     let mut duel = Duel::new(true);
     let session = duel.seats[0].session.pubkey();
     let before = duel.balance(&session);
+    let held = duel.balance(&duel.house);
     let validator = duel.svm.validator_identity();
 
     duel.delegate(validator).unwrap();
 
-    assert!(before - duel.balance(&session) <= 10_000);
+    assert_eq!(duel.rent_payer(), duel.house);
+    assert!(held > duel.balance(&duel.house));
+    assert_eq!(before - duel.balance(&session), SIGNATURE_FEE);
+
+    duel.play();
+    duel.pass(3);
+
+    assert!(duel.settled());
+    assert_eq!(before - duel.balance(&session), SIGNATURE_FEE);
+}
+
+#[test]
+fn only_a_player_can_delegate_and_only_with_the_real_house() {
+    let mut duel = Duel::new(true);
+    let validator = duel.svm.validator_identity();
+    let held = duel.balance(&duel.house);
+
+    let stranger = Keypair::new();
+    duel.svm.airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    let mut accounts = duel.delegate_accounts(validator);
+    accounts[0].pubkey = stranger.pubkey();
+    let error = duel.send(Base, &stranger, DELEGATE, &[], accounts).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+
+    // 3 the buffer, 9 the house.
+    for index in [3, 9] {
+        let mut accounts = duel.delegate_accounts(validator);
+        accounts[index].pubkey = Address::new_unique();
+        let error = duel.session_send(0, DELEGATE, &[], accounts).unwrap_err();
+        assert!(error.contains("InvalidSeeds"), "{index}: {error}");
+    }
+
+    assert_eq!(duel.balance(&duel.house), held);
 }
 
 #[test]
@@ -894,9 +942,9 @@ fn the_delegation_program_rolls_a_silent_match_back() {
 
     let (game, program) = (duel.game, duel.program);
     let pda = |seed: &[u8]| Address::find_program_address(&[seed, game.as_ref()], &DELEGATION).0;
-    let payer = duel.seats[0].session.insecure_clone();
+    let (house, payer) = (duel.house, duel.seats[0].session.insecure_clone());
     let request = vec![
-        AccountMeta::new(payer.pubkey(), true),
+        AccountMeta::new(house, true),
         AccountMeta::new_readonly(game, true),
         AccountMeta::new_readonly(program, false),
         AccountMeta::new(pda(b"undelegation-request"), false),
@@ -910,7 +958,7 @@ fn the_delegation_program_rolls_a_silent_match_back() {
         AccountMeta::new(pda(b"undelegation-request"), false),
         AccountMeta::new(pda(b"delegation"), false),
         AccountMeta::new(pda(b"delegation-metadata"), false),
-        AccountMeta::new(payer.pubkey(), false),
+        AccountMeta::new(house, false),
         AccountMeta::new(pda(b"state-diff"), false),
         AccountMeta::new(pda(b"commit-state-record"), false),
         AccountMeta::new(validator, false),

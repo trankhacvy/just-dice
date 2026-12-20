@@ -24,7 +24,7 @@ const ERRORS = [
   "Unknown validator", "Unknown oracle",
 ];
 
-/** The session pays network fees and fronts the rent of a delegation. */
+/** The session pays network fees. */
 const GAS_TARGET = 15_000_000;
 const GAS_MIN = 6_000_000;
 

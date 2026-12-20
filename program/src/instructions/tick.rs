@@ -8,7 +8,7 @@ use ephemeral_rollups_pinocchio::intent_bundle::{
     ActionArgs, CallHandler, MagicIntentBundleBuilder, ShortAccountMeta,
 };
 use pinocchio::{
-    cpi::{Seed, Signer},
+    cpi::Signer,
     error::ProgramError,
     AccountView, Address, ProgramResult,
 };
@@ -16,9 +16,10 @@ use pinocchio::{
 use super::money::{find_vault, second_wallet};
 use super::play::Vrf;
 use super::{
-    crank, expiry, is_bot_turn, next_deadline, now, rule, waits_on_oracle, Error, TURN_SECONDS,
+    crank, expiry, is_bot_turn, next_deadline, now, rule, waits_on_oracle, Error, MatchSigner,
+    TURN_SECONDS,
 };
-use crate::state::{load, store, Meta, MATCH_SEED};
+use crate::state::{load, store, Meta};
 use crate::Ix;
 
 /// Pauses before the bot moves, so that a person can follow what happened. The
@@ -137,14 +138,8 @@ fn close_and_pay(
         callback: None,
     }];
 
-    let match_id = meta.match_id.to_le_bytes();
-    let bump = [meta.bump];
-    let seeds = [
-        Seed::from(MATCH_SEED),
-        Seed::from(meta.creator().as_ref()),
-        Seed::from(&match_id),
-        Seed::from(&bump),
-    ];
+    let signer = MatchSigner::of(meta);
+    let seeds = signer.seeds();
     let mut data = [0_u8; INTENT_BUNDLE_SIZE];
     MagicIntentBundleBuilder::new(*match_account, *magic_context, *magic_program)
         .commit_and_undelegate(core::slice::from_ref(match_account))

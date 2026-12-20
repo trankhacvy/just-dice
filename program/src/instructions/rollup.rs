@@ -2,15 +2,14 @@
 
 use dice_duel_rules::Phase;
 use ephemeral_rollups_pinocchio::{
-    instruction::{undelegate, DelegateAccountCpiBuilder},
-    intent_bundle::MagicIntentBundleBuilder,
-    types::DelegateConfig,
+    instruction::undelegate, intent_bundle::MagicIntentBundleBuilder,
 };
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
-use super::money::{house_deposit, require_address};
+use super::delegate::delegate_as_house;
+use super::money::require_address;
 use super::{is_player, lobby_deadline, require_signer, Error};
-use crate::state::{load, store, MATCH_SEED};
+use crate::state::{load, store};
 
 const INTENT_BUNDLE_SIZE: usize = 512;
 
@@ -46,29 +45,20 @@ pub fn delegate(program_id: &Address, accounts: &[AccountView]) -> ProgramResult
     meta.deadline = lobby_deadline()?;
     store(match_account, &game, &meta)?;
 
-    let creator = *meta.creator();
-    let match_id = meta.match_id.to_le_bytes();
-    let held = payer.lamports();
-    DelegateAccountCpiBuilder::new(
-        payer,
-        match_account,
-        owner_program,
-        buffer,
-        record,
-        metadata,
-        system_program,
+    delegate_as_house(
+        program_id,
+        [
+            house,
+            match_account,
+            owner_program,
+            buffer,
+            record,
+            metadata,
+            system_program,
+        ],
+        &meta,
+        validator.address(),
     )
-    .config(DelegateConfig {
-        commit_frequency_ms: 0,
-        validator: Some(*validator.address()),
-    })
-    .seeds(&[MATCH_SEED, creator.as_ref(), &match_id])
-    .bump(meta.bump)
-    .invoke()?;
-
-    // The house pays what delegating cost, so a session never runs dry. Paying
-    // exactly that leaves nothing to farm.
-    house_deposit(program_id, house, payer, held.saturating_sub(payer.lamports()))
 }
 
 /// Commits a finished match to Solana, where it can be settled.
