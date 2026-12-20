@@ -6,6 +6,7 @@ Devnet: `FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X`
 
 ```sh
 (cd .. && make test)                # rule tests, both builds, full matches in-process
+                                    # the first run dumps the delegation program from devnet
 cargo build-sbf --tools-version v1.54 --arch v3
 solana program deploy target/deploy/dice_duel.so --program-id keys/program-v2.json \
   --url https://rpc.magicblock.app/devnet --use-rpc   # needs Solana CLI 4.x

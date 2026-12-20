@@ -118,6 +118,7 @@ export class Client {
     this.wakers = [];
     this.match = null;
     this.state = null;
+    this.held = null;
     this.raw = null;
     this.delegated = false;
     this.vrfMs = 0;
@@ -159,8 +160,10 @@ export class Client {
 
     if (chain === "base") {
       this.delegated = info.owner.equals(program.DELEGATION);
-      // While delegated, the copy on Solana is stale.
-      if (!this.delegated) this.load(info.data);
+      // While delegated, the copy on Solana is stale. It still says who plays and
+      // when the match ends, which is all a rescue needs.
+      if (this.delegated) this.held = program.decode(Buffer.from(info.data));
+      else this.load(info.data);
     } else if (this.delegated && info.owner.equals(program.PROGRAM)) {
       this.load(info.data);
     }
@@ -185,8 +188,20 @@ export class Client {
   async refresh() {
     if (!this.match) return null;
     await this.read("base");
-    if (this.delegated) await this.read("er");
+    if (this.delegated) {
+      await this.read("er").catch((failure) => {
+        if (!this.overdue()) throw failure;
+      });
+      // A validator that stopped answering must not hide a match to rescue.
+      if (this.overdue()) this.state ??= this.held;
+    }
     return this.state;
+  }
+
+  /** Whether a delegated match has waited long enough to be taken back. */
+  overdue() {
+    const end = this.held?.endsAt;
+    return !!end && Date.now() / 1000 > end + program.RESCUE_MARGIN_SECONDS;
   }
 
   load(data) {
@@ -352,16 +367,57 @@ export class Client {
     return this.state;
   }
 
-  /** Does the crank's job if it has stopped: move the bot, or close and pay. */
+  /**
+   * Gets a match moving again: does the crank's job if it has stopped, and takes
+   * back a match that ran past its end with nobody to draw it.
+   */
   async nudge() {
-    if (!this.delegated || Date.now() - this.changedAt < STALLED_MS) return;
+    if (Date.now() - this.changedAt < STALLED_MS) return;
 
-    const { phase, turn, vsBot } = this.state;
+    const { phase, turn, vsBot, endsAt } = this.state;
+    const over = endsAt > 0 && Date.now() / 1000 > endsAt;
+    if (!this.delegated) {
+      // A validator asked for a match may return it unfinished.
+      if (!over || phase === Phase.FINISHED) return;
+      this.changedAt = Date.now();
+      return this.onBase(
+        program.claimTimeout(this.match), program.settle(this.match, this.state));
+    }
+
     const botWaits = vsBot && turn === 1 && BOT_MOVES.includes(phase);
-    if (!botWaits && phase !== Phase.FINISHED) return;
+    const overdue = this.overdue();
+    if (!overdue && !over && !botWaits && phase !== Phase.FINISHED) return;
 
     this.changedAt = Date.now();
+    if (overdue) return this.reclaim();
     await this.onRollup(program.tick(this.match));
+  }
+
+  /** Asks the validator for the match, and takes it when the wait for that is over. */
+  async reclaim() {
+    const match = this.match;
+    const read = (address) => this.base.getAccountInfo(address, "confirmed");
+    const request = await read(program.requestAddress(match));
+    if (!request) return this.onBase(...(await this.houseTopUp()), program.requestRescue(match));
+    if ((await this.base.getSlot("confirmed")) < program.expirySlot(request.data)) return;
+
+    const record = await read(program.commitRecordAddress(match));
+    const reimbursement = record ? program.committer(record.data) : program.HOUSE;
+    await this.onBase(program.rescue(match, this.held, reimbursement));
+  }
+
+  /** What the house lacks to pay the rent of a request. It gets that rent back. */
+  async houseTopUp() {
+    const [held, floor, rent] = await Promise.all([
+      this.base.getBalance(program.HOUSE),
+      this.base.getMinimumBalanceForRentExemption(0),
+      this.base.getMinimumBalanceForRentExemption(program.REQUEST_LEN),
+    ]);
+    const lamports = floor + rent - held;
+    if (lamports <= 0) return [];
+
+    const fromPubkey = this.session.publicKey;
+    return [SystemProgram.transfer({ fromPubkey, toPubkey: program.HOUSE, lamports })];
   }
 
   /** The crank's payout is not a transaction of ours: look it up for the receipt. */

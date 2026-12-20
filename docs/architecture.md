@@ -33,13 +33,13 @@ flowchart TB
 | Godot game | Screens | no |
 | Backend (new) | Reads chain history, serves leaderboard, invites, notifications | **no**, it holds no key that moves funds |
 
-The player trusts the rollup validator to run the program honestly. The program only accepts validators on its own list.
+The player trusts the rollup validator to run the program honestly. The program only accepts validators on its own list. The local test validator, whose key is public, is on it only in builds with the `test-validator` feature.
 
 ## Accounts
 
 | Account | Seeds | Today | v2 |
 | --- | --- | --- | --- |
-| Match | `match`, creator purse, match id | 230 bytes, delegated while playing | no `vs_bot`, adds a version byte and `ends_at`, closed after payout |
+| Match | `match`, creator purse, match id | 238 bytes, `ends_at` last, delegated while playing | no `vs_bot`, closed after payout |
 | Vault | `vault`, match | both stakes, never delegated | stakes and both match costs |
 | House | `house` | pays match rent and delegation, funds the bot | pays match rent and delegation, gets match costs |
 | Purse | `purse`, owner | 32 bytes: session key | session key, expiry, stake cap |
@@ -56,7 +56,7 @@ The player trusts the rollup validator to run the program honestly. The program 
 | `create`, `join` | Solana | session | stake from purse | plus match cost |
 | `enter` | Solana | session | | joins the queued match, or creates one and queues it. From the waiting creator it only refreshes the queue time |
 | `cancel` | Solana | player, or anyone when late | refunds | also clears the queue |
-| `delegate` | Solana | player | session pays, house reimburses | house pays, through our own CPI, and sets `ends_at` |
+| `delegate` | Solana | player | house pays, through our own CPI, and sets `ends_at` | same |
 | `start` | rollup | session | either player | only the creator, within 60 seconds of the join |
 | `pick`, `roll`, `commit`, `retry` | rollup | session | play | same, no bot |
 | `callback_randomness` | rollup | VRF identity | dice | same |
@@ -64,7 +64,7 @@ The player trusts the rollup validator to run the program honestly. The program 
 | `claim_timeout`, `close` | rollup or Solana | anyone, player | end, commit | same |
 | `settle` | Solana | none | pays the vault | takes fee and match costs first |
 | `close_match` | Solana | none | | returns match rent to the house |
-| `request_rescue`, `rescue` | Solana | none, when very late | | takes a match back from a dead validator |
+| `request_rescue`, `rescue` | Solana | none, when very late | takes a match back from a dead validator | plus the match cost refund |
 | `withdraw_fees` | Solana | treasury authority | | treasury out |
 
 The treasury authority is a constant in the program. On mainnet it is a multisig.
@@ -79,10 +79,10 @@ Measured on devnet, from one match:
 | --- | --- | --- |
 | Delegation record and metadata deposit | 3,215,520 | house |
 | of it, session fee kept at undelegation | 3,000,000 | gone |
-| of it, returned to the session key | 215,520 | **house loses it to the player** |
+| of it, returned to the delegation rent payer | 215,520 | the house gets it back |
 | Match account rent | 921,850 | house, never recovered |
 
-The leak is a bug. A player with two wallets can play themselves, keep 215,520 lamports per match, and cost the house 0.0041 SOL each time. Devnet rent is lower than the usual mainnet rate, so compute rent from the sysvar and never from a constant.
+The house is the delegation rent payer, so a player gains nothing from a match they play against themselves. The program before this paid the 215,520 to the session key, and the deployed one still does until the next deploy. Devnet rent is lower than the usual mainnet rate, so compute rent from the sysvar and never from a constant.
 
 ### v2
 
@@ -98,7 +98,7 @@ flowchart LR
 ```
 
 - The house is the delegation rent payer. The unused deposit then returns to the house, not to a player.
-- The SDK builder cannot sign with a second PDA, so v2 writes the delegate CPI itself, signed with the house and match seeds.
+- The SDK builder cannot sign with a second PDA, so the program writes the delegate CPI itself, signed with the house and match seeds (`instructions/delegate.rs`).
 - Match cost is 1,500,000 lamports per player, half the session fee. The house breaks even on every match the rollup runs.
 - `cancel` and `rescue` refund stake and match cost. `settle` keeps the match cost.
 - Fee applies to a win only: `pot * 500 / 10000`, where pot is both stakes. A draw pays no fee.
@@ -140,7 +140,7 @@ sequenceDiagram
 | --- | --- | --- |
 | No opponent | lobby deadline, 15 minutes | `cancel`, full refund |
 | Delegated, never started | start deadline, 60 seconds | `claim_timeout`, `close`, `settle`: draw. No crank runs yet, so the client or backend must call it |
-| Match runs too long | `ends_at`, 90 minutes after delegation | draw |
+| Match runs too long | `ends_at`, 90 minutes after delegation | draw. No move or oracle answer is accepted after it |
 | Player idle on their move | 60 second turn deadline | that player loses |
 | Oracle silent | crank retries, then 5 minutes past the deadline | draw |
 | Magic Action does not run | `settled` still false | anyone calls `settle` |
@@ -148,16 +148,20 @@ sequenceDiagram
 
 ### Rescue
 
-The delegation program has an exit for a silent validator: `RequestUndelegation`, then `UndelegateWithRollbackAfterTimeout` 9000 slots later, about one hour.
+The delegation program has an exit for a silent validator: `RequestUndelegation`, then `UndelegateWithRollbackAfterTimeout` 9000 slots later, about one hour. Both take no signer on our side, so anyone can call them.
 
-The rollback returns the account **empty**. `rescue` therefore copies the match data, calls the delegation program, resizes the account, restores the data and refunds both players, all in one instruction. Without that, the stakes would stay in the vault for good.
+1. `request_rescue`, from 30 minutes after `ends_at`. The house pays the rent of the request and gets it back.
+2. `rescue`, once the 9000 slots passed. It reads the match, rolls it back, resizes it, restores it and pays, all in one instruction. The rollback returns the account **empty**, so anything less would leave the stakes in the vault for good.
 
-- Only the owner program may ask, so `request_rescue` is ours. It is allowed 30 minutes after `ends_at`.
-- A healthy validator may answer the request by committing a match in the middle of play. Past `ends_at` every match is a draw, so a losing player gains nothing by asking.
-- The request must be signed by the delegation rent payer. That is why the house must pay: the program can sign for it, so anyone can start a rescue.
+- Only the owner program may ask, and both delegation program instructions need the match to sign. The time limit cannot be skipped.
+- The request must be signed by the delegation rent payer. That is why the house must pay.
+- A match that Solana already holds as finished pays that result. Any other is a draw.
+- A commit the validator proposed and never finalized is thrown away. Its rent goes to that validator, so `rescue` takes its address when a commit record exists.
+- A healthy validator may answer the request by committing a match in the middle of play. Past `ends_at` every match is a draw, so a losing player gains nothing by asking. `claim_timeout` and `settle` then finish it on Solana.
 - Progress made only on the rollup is lost. Both players get refunds.
+- The web client does this for the match it remembers.
 
-**Not proven yet.** This comes from the `legacy` path of the delegation program source. The newer path there takes the session fee at delegation and has no rollback that we found. Nobody here has run either on devnet, and the Rust SDK version we use has no helper. #5 starts with two tests: the house as delegation payer, and a real rescue.
+**Proven in tests only.** The svm tests run it against the delegation program dumped from devnet. They have not run on devnet: neither the rescue, nor how a live validator answers a request. This is the `legacy` path of the delegation program. The newer path there takes the session fee at delegation and has no rollback that we found. MagicBlock can upgrade the program. The tests pin the dump by its hash.
 
 ## Matchmaking
 
