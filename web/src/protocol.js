@@ -2,7 +2,7 @@
 import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
 import { Buffer } from "buffer";
 
-export const PROGRAM = new PublicKey("Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY");
+export const PROGRAM = new PublicKey("FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X");
 export const BASE_RPC = "https://rpc.magicblock.app/devnet";
 export const ER_RPC = "https://devnet-as.magicblock.app";
 export const DELEGATION = new PublicKey("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");

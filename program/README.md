@@ -2,19 +2,19 @@
 
 Staked 1v1 dice duel (player or on-chain bot). Pinocchio, `wheels` layouts, MagicBlock Ephemeral Rollup and VRF.
 
-Devnet: `Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY`
+Devnet: `FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X`
 
 ```sh
 cargo build-sbf --tools-version v1.54 --arch v3
 cargo test -p dice-duel-rules       # game rules
 (cd tests-svm && cargo test)        # full matches in-process, crank included
-solana program deploy target/deploy/dice_duel.so --program-id keys/program.json \
+solana program deploy target/deploy/dice_duel.so --program-id keys/program-v2.json \
   --url https://rpc.magicblock.app/devnet --use-rpc   # needs Solana CLI 4.x
 (cd ../web && npm i && npm run devnet)   # a bot match on devnet; also: friend, abandon
 ```
 
 The rollup caches the program: wait about a minute after a deploy.
-`keys/program.json` is not in git, so back it up.
+`keys/program-v2.json` is not in git, so back it up.
 
 ## Flow
 
