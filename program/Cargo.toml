@@ -8,6 +8,8 @@ crate-type = ["cdylib", "lib"]
 
 [features]
 logging = []
+# Accepts the local test validator. Its secret key is public: never deploy this.
+test-validator = []
 
 [dependencies]
 pinocchio = { version = "0.10", features = ["cpi", "copy"] }

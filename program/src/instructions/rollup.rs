@@ -15,10 +15,11 @@ use crate::state::{load, store, MATCH_SEED};
 const INTENT_BUNDLE_SIZE: usize = 512;
 
 /// The rollup executes the match, so a player must not be able to choose who runs it.
-const VALIDATORS: [Address; 2] = [
+const VALIDATORS: &[Address] = &[
     // Devnet, Asia.
     Address::from_str_const("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57"),
-    // Local test validator.
+    // Local test validator. Its secret key is public, so only test builds take it.
+    #[cfg(feature = "test-validator")]
     Address::from_str_const("mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev"),
 ];
 

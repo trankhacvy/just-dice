@@ -40,6 +40,8 @@ const SLOTS_PER_SECOND: u64 = 20;
 /// Magic program `CancelTask`.
 const CANCEL_TASK: u32 = 7;
 
+const DEVNET_VALIDATOR: Address = address!("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
+
 const STAKE: u64 = LAMPORTS_PER_SOL / 20;
 const KEEP: u8 = 255;
 
@@ -66,6 +68,14 @@ struct Seat {
     purse: Address,
 }
 
+/// Which of the two program builds that `make test` leaves behind.
+enum Build {
+    /// Takes the local validator too.
+    Test,
+    /// What gets deployed.
+    Deploy,
+}
+
 struct Duel {
     svm: MagicSVM,
     program: Address,
@@ -80,11 +90,19 @@ type Sent = Result<(), String>;
 
 impl Duel {
     fn new(vs_bot: bool) -> Self {
+        Self::with_build(vs_bot, Build::Test)
+    }
+
+    fn with_build(vs_bot: bool, build: Build) -> Self {
         let mut svm = MagicSVM::new();
         let program = Address::new_unique();
-        let so = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/dice_duel.so");
+        let dir = match build {
+            Build::Test => "test-deploy",
+            Build::Deploy => "deploy",
+        };
+        let so = format!("{}/../target/{dir}/dice_duel.so", env!("CARGO_MANIFEST_DIR"));
         svm.add_program_from_file(program, so)
-            .expect("run cargo build-sbf first");
+            .expect("run make test first");
 
         let seats = [(); 2].map(|_| {
             let wallet = Keypair::new();
@@ -641,6 +659,18 @@ fn nobody_can_fake_the_randomness() {
         error.contains("InvalidSeeds") || error.contains("Signature"),
         "{error}"
     );
+}
+
+/// The local validator's key is public: whoever holds it could commit any result.
+#[test]
+fn a_deployed_build_refuses_the_test_validator() {
+    let mut duel = Duel::with_build(true, Build::Deploy);
+    let test_validator = duel.svm.validator_identity();
+
+    let error = duel.delegate(test_validator).unwrap_err();
+
+    assert!(error.contains("Custom(7)"), "{error}");
+    duel.delegate(DEVNET_VALIDATOR).unwrap();
 }
 
 #[test]

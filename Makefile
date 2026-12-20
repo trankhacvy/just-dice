@@ -2,6 +2,8 @@ PORT ?= 8765
 # The system compiler: a shell with another SDKROOT breaks the native test build.
 HOST_ENV := CC=/usr/bin/clang SDKROOT=$$(xcrun --show-sdk-path)
 SBF := cargo build-sbf --tools-version v1.54 --arch v3
+# Only this build takes the test validator. It never lands in target/deploy.
+TEST_SO_DIR := target/test-deploy
 LOG := build/check.log
 
 .PHONY: build run test check devnet
@@ -14,6 +16,9 @@ run:
 
 test:
 	cd program && env $(HOST_ENV) cargo test --workspace
+# cargo-build-sbf keeps an output that looks newer, even another build's.
+	rm -f program/target/deploy/dice_duel.so program/$(TEST_SO_DIR)/dice_duel.so
+	cd program && env $(HOST_ENV) $(SBF) --features test-validator --sbf-out-dir $(TEST_SO_DIR)
 	cd program && env $(HOST_ENV) $(SBF)
 	cd program/tests-svm && env $(HOST_ENV) cargo test
 
