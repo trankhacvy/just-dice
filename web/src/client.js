@@ -21,7 +21,7 @@ const BOT_MOVES = [Phase.DRAFT, Phase.TURN_START, Phase.CHOOSING];
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
   "Stake must be 0.01 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
-  "Unknown validator", "Unknown oracle",
+  "Unknown validator", "Unknown oracle", "Too late",
 ];
 
 /** The session pays network fees. */

@@ -13,8 +13,8 @@ use pinocchio::{
 };
 
 use super::{
-    crank, expiry, is_player, next_deadline, now, require_signer, rule, waits_on_oracle, Error,
-    MatchSigner,
+    crank, expiry, is_player, next_deadline, now, require_in_time, require_signer, rule,
+    waits_on_oracle, Error, MatchSigner,
 };
 use crate::state::{load, store, Meta};
 use crate::Ix;
@@ -38,7 +38,7 @@ fn require_mover(signer: &AccountView, game: &Game, meta: &Meta) -> ProgramResul
     if !meta.controls(game.turn, signer.address()) {
         return Err(Error::NotYourMove.into());
     }
-    Ok(())
+    require_in_time(meta)
 }
 
 fn require_player(signer: &AccountView, meta: &Meta) -> ProgramResult {
@@ -158,6 +158,9 @@ pub fn start(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     if !meta.has_both_players() {
         return Err(Error::WrongPhase.into());
     }
+    if now()? > meta.deadline {
+        return Err(Error::TooLate.into());
+    }
     game.start().map_err(rule)?;
 
     crank::schedule(
@@ -260,6 +263,7 @@ pub fn callback_randomness(
     if nonce != meta.nonce.to_le_bytes() {
         return Err(Error::StaleRandomness.into());
     }
+    require_in_time(&meta)?;
 
     let mut rng = Rng::new(*randomness);
     match game.phase {

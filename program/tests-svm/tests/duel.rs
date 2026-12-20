@@ -33,6 +33,10 @@ const TICK: u64 = 13;
 const FUND: u64 = 14;
 const WITHDRAW: u64 = 15;
 const SIGNATURE_FEE: u64 = 5_000;
+/// How long a lobby or an unstarted match waits, and how long a match may run.
+const LOBBY_SECONDS: i64 = 15 * 60;
+const MATCH_SECONDS: i64 = 90 * 60;
+const TOO_LATE: &str = "Custom(9)";
 /// What a purse starts with.
 const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 
@@ -52,6 +56,7 @@ const OUTCOME: usize = 1;
 const TURN: usize = 2;
 const SETTLED: usize = 28;
 const PICKS_MADE: usize = 5;
+const ENDS_AT: usize = 230;
 const POOL: usize = 6;
 
 const DRAFT: u8 = 2;
@@ -349,6 +354,21 @@ impl Duel {
         self.data(Base)[SETTLED] == 1
     }
 
+    fn ends_at(&self) -> u64 {
+        u64::from_le_bytes(self.data(Ephemeral)[ENDS_AT..ENDS_AT + 8].try_into().unwrap())
+    }
+
+    /// Plays on until the given seat has the move. Seat 1 is the bot in a bot match.
+    fn until_turn(&mut self, seat: u8) {
+        while self.data(Ephemeral)[TURN] != seat {
+            if self.is_bot_turn() {
+                self.pass(1);
+                continue;
+            }
+            self.pick();
+        }
+    }
+
     fn is_bot_turn(&self) -> bool {
         self.vs_bot && self.data(Ephemeral)[TURN] == 1
     }
@@ -596,6 +616,90 @@ fn a_bot_nobody_moves_wins_in_the_end() {
     duel.timeout().unwrap();
 
     assert_eq!(duel.data(Ephemeral)[OUTCOME], WIN_B);
+}
+
+#[test]
+fn a_match_past_its_end_is_a_draw() {
+    let mut duel = Duel::open(false);
+    let before = duel.balances();
+    assert_eq!(duel.ends_at(), MATCH_SECONDS as u64);
+    duel.start();
+    duel.wait(MATCH_SECONDS);
+    let mover = duel.mover();
+    let index = duel.data(Ephemeral)[POOL..POOL + 6]
+        .iter()
+        .position(|face| *face != 0)
+        .unwrap() as u8;
+    // The turn limit is long gone, so at the end itself the mover still loses.
+    duel.wait(1);
+
+    let error = duel.act(&mover, PICK, &[index, 0, 4]).unwrap_err();
+    assert!(error.contains(TOO_LATE), "{error}");
+    duel.timeout().unwrap();
+
+    assert_eq!(duel.data(Ephemeral)[OUTCOME], DRAW);
+    duel.close().unwrap();
+    duel.settle().unwrap();
+    duel.assert_paid_out(before);
+}
+
+#[test]
+fn a_tick_draws_a_bot_match_past_its_end_instead_of_moving_the_bot() {
+    let mut duel = Duel::open(true);
+    duel.start();
+    duel.until_turn(1);
+    duel.wait(MATCH_SECONDS + 1);
+
+    duel.tick().unwrap();
+
+    assert_eq!(duel.data(Ephemeral)[OUTCOME], DRAW);
+}
+
+#[test]
+fn a_late_oracle_answer_cannot_win_a_match_past_its_end() {
+    let mut duel = Duel::open(false);
+    duel.start();
+    while duel.data(Ephemeral)[PHASE] == DRAFT {
+        duel.pick();
+    }
+    // Just after a crank run, so the oracle's answer comes before the next one.
+    duel.pass(1);
+    let mover = duel.mover();
+    let accounts = duel.oracle_accounts(&mover, VRF, ER_QUEUE);
+    duel.send(Ephemeral, &mover, ROLL, &[], accounts).unwrap();
+    duel.wait(MATCH_SECONDS);
+
+    let slot = duel.svm.get_sysvar::<Clock>().slot;
+    let answered = duel.svm.warp_to_slot(slot + 1);
+
+    assert_eq!(answered.len(), 1);
+    assert!(answered[0].is_err(), "the roll landed");
+    assert_eq!(duel.data(Ephemeral)[PHASE], ROLLING);
+}
+
+#[test]
+fn a_match_cannot_start_after_its_deadline() {
+    let mut duel = Duel::open(false);
+    duel.wait(LOBBY_SECONDS + 1);
+    let opener = duel.seats[0].session.insecure_clone();
+
+    let error = duel.draw(&opener, START, &[]).unwrap_err();
+
+    assert!(error.contains(TOO_LATE), "{error}");
+}
+
+#[test]
+fn a_match_that_has_an_end_is_not_delegated_again() {
+    let mut duel = Duel::new(true);
+    // As a match that came back from the rollup unstarted would look.
+    let mut account = duel.svm.get_account(&duel.game).unwrap();
+    account.data[ENDS_AT] = 1;
+    duel.svm.set_account(duel.game, account).unwrap();
+    let validator = duel.svm.validator_identity();
+
+    let error = duel.delegate(validator).unwrap_err();
+
+    assert!(error.contains("Custom(0)"), "{error}");
 }
 
 #[test]

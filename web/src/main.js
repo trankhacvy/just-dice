@@ -218,7 +218,10 @@ function matchSnapshot() {
   if (!state) return null;
 
   const seat = client.seat;
-  const late = Math.floor(Date.now() / 1000) - state.deadline;
+  const now = Math.floor(Date.now() / 1000);
+  const late = now - state.deadline;
+  // Quá giờ của cả trận thì ai cũng đòi được, kết quả là hoà.
+  const overTime = state.endsAt > 0 && now > state.endsAt;
   const grace = WAITING.includes(state.phase) ? STALL_SECONDS : 0;
   const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
@@ -234,7 +237,7 @@ function matchSnapshot() {
     delegated: client.delegated,
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
-    canClaim: state.phase !== Phase.FINISHED && !botTurn && late > grace,
+    canClaim: state.phase !== Phase.FINISHED && (overTime || (!botTurn && late > grace)),
     payoutLate: payoutLate(id, state),
     players: state.players.map((player) => ({ ...player, wallet: player.wallet.toBase58() })),
   };

@@ -67,7 +67,7 @@ against the human.
 
 ## Match account offsets
 
-phase 0, outcome 1, turn 2, turn_count 3, pool 6 (6), rolled 12 (3), steps 16 (5 x die, slot), step_count 26, player A 58, player B 144.
+phase 0, outcome 1, turn 2, turn_count 3, pool 6 (6), rolled 12 (3), steps 16 (5 x die, slot), step_count 26, player A 58, player B 144, ends_at 230 (238 bytes).
 Player: wallet 0, session 32, hp 64, shield 65, poison damage 66, poison turns 67, faces 68 (3 x 6).
 
 ## Known limits

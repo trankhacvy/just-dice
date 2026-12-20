@@ -31,6 +31,8 @@ const TURN_SECONDS: u64 = 60;
 const LOBBY_SECONDS: u64 = 15 * 60;
 /// How long past the deadline an unanswered oracle request voids the match.
 const STALL_SECONDS: u64 = 5 * 60;
+/// How long a match may run after delegation. No honest one comes close.
+const MATCH_SECONDS: u64 = 90 * 60;
 
 pub enum Error {
     WrongPhase = 0,
@@ -42,6 +44,7 @@ pub enum Error {
     StaleRandomness = 6,
     UnknownValidator = 7,
     UnknownOracle = 8,
+    TooLate = 9,
 }
 
 impl From<Error> for ProgramError {
@@ -95,8 +98,29 @@ fn is_bot_turn(game: &Game, meta: &Meta) -> bool {
     meta.vs_bot && game.turn == Seat::B
 }
 
-/// How a match nobody is moving ends, once it is late enough to end it.
+/// Whether a match ran past its end. Only a delegated one has an end.
+fn is_over_time(meta: &Meta, now: u64) -> bool {
+    meta.ends_at != 0 && now > meta.ends_at
+}
+
+/// Past its end a match can only be drawn, so nothing else may change it.
+fn require_in_time(meta: &Meta) -> Result<(), ProgramError> {
+    if is_over_time(meta, now()?) {
+        return Err(Error::TooLate.into());
+    }
+    Ok(())
+}
+
+/// How a match ends without its players, once it is late enough to end it.
 fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
+    if game.phase == Phase::Finished {
+        return None;
+    }
+    // Nobody is at fault for a match that runs too long.
+    if is_over_time(meta, now) {
+        return Some(Outcome::Draw);
+    }
+
     // While waiting on the oracle nobody is at fault, so the limit is longer. It
     // is as long for a stuck bot, which only happens without a crank.
     let grace = if waits_on_oracle(game) || is_bot_turn(game, meta) {
@@ -104,7 +128,7 @@ fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
     } else {
         0
     };
-    if game.phase == Phase::Finished || now <= meta.deadline.saturating_add(grace) {
+    if now <= meta.deadline.saturating_add(grace) {
         return None;
     }
 
@@ -160,4 +184,8 @@ fn next_deadline() -> Result<u64, ProgramError> {
 
 fn lobby_deadline() -> Result<u64, ProgramError> {
     Ok(now()?.saturating_add(LOBBY_SECONDS))
+}
+
+fn match_end() -> Result<u64, ProgramError> {
+    Ok(now()?.saturating_add(MATCH_SECONDS))
 }

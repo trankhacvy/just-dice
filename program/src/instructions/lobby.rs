@@ -70,6 +70,7 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         match_id: u64::from_le_bytes(*match_id),
         stake,
         deadline: lobby_deadline()?,
+        ends_at: 0,
         nonce: 0,
         wallets: [*purse.address(), Address::default()],
         sessions: [*session.address(), Address::default()],

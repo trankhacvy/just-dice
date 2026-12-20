@@ -30,7 +30,8 @@ const DICE = 3;
 const SLOTS = 6;
 const POOL = 6;
 const PLAYER_AT = [58, 144];
-const MATCH_LEN = 230;
+const ENDS_AT = 230;
+const MATCH_LEN = 238;
 /** A purse holds only the session key. */
 export const PURSE_LEN = 32;
 
@@ -180,6 +181,7 @@ export function decode(data) {
     settled: data[28] !== 0,
     stake: Number(data.readBigUInt64LE(38)),
     deadline: Number(data.readBigUInt64LE(46)),
+    endsAt: Number(data.readBigUInt64LE(ENDS_AT)),
     players: PLAYER_AT.map((at) => decodePlayer(data, at)),
   };
 }
