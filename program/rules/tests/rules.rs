@@ -66,7 +66,10 @@ fn a_bomb_fires_the_left_die_again_and_flips_the_right_one() {
     // Slot 1 of every starting die is a sword.
     game.resolve(&mut rng(&[1, 1])).unwrap();
 
-    let dice: Vec<u8> = game.steps[..game.step_count as usize].iter().map(|step| step.die).collect();
+    let dice: Vec<u8> = game.steps[..game.step_count as usize]
+        .iter()
+        .map(|step| step.die)
+        .collect();
     assert_eq!(dice, [0, 1, 0, 2]);
     assert_eq!(game.fighters[1].hp, MAX_HP - 18);
 }
@@ -89,7 +92,11 @@ fn a_reroll_replaces_only_the_chosen_die() {
     game.commit(Some(2)).unwrap();
     game.resolve(&mut rng(&[1])).unwrap();
 
-    assert_eq!(game.fighters[1].hp, MAX_HP - 45, "the new sword completes a triple");
+    assert_eq!(
+        game.fighters[1].hp,
+        MAX_HP - 45,
+        "the new sword completes a triple"
+    );
 }
 
 #[test]
@@ -175,6 +182,9 @@ fn bot_games_always_finish() {
         turns += game.turn_count as u32;
     }
 
-    println!("A {wins_a} B {wins_b} draw {draws}, mean turns {}", turns as f32 / 5000.0);
+    println!(
+        "A {wins_a} B {wins_b} draw {draws}, mean turns {}",
+        turns as f32 / 5000.0
+    );
     assert!(wins_a > 2000 && wins_b > 2000);
 }

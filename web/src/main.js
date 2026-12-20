@@ -5,6 +5,8 @@ import { FakeClient } from "./fake.js";
 import { Phase, STALL_SECONDS, WAITING } from "./protocol.js";
 
 const BALANCE_MS = 4000;
+/** Offer to collect by hand once the crank is this late. */
+const PAYOUT_LATE_MS = 8000;
 const AIRDROP_LAMPORTS = 0.5 * LAMPORTS_PER_SOL;
 const FAUCET_URL = "https://faucet.solana.com";
 
@@ -43,6 +45,8 @@ let balance = 0;
 let busy = "";
 let error = "";
 let invite = params.get("match") ?? (params.has("invite") ? "fake" : "");
+// Trận đang chờ crank trả thưởng và thời điểm bắt đầu chờ.
+let unpaid = { id: "", since: 0 };
 
 async function refreshBalance() {
   balance = await client.balance();
@@ -127,6 +131,12 @@ async function run(name, ...args) {
   busy = "";
 }
 
+function payoutLate(id, state) {
+  if (state.phase !== Phase.FINISHED || state.settled) return false;
+  if (unpaid.id !== id) unpaid = { id, since: Date.now() };
+  return Date.now() - unpaid.since > PAYOUT_LATE_MS;
+}
+
 function matchSnapshot() {
   const state = client.state;
   if (!state) return null;
@@ -136,15 +146,20 @@ function matchSnapshot() {
   const grace = WAITING.includes(state.phase) ? STALL_SECONDS : 0;
   const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
+  const id = client.match.toBase58();
+  // Lượt của bot không bao giờ hết hạn: không có gì để đòi.
+  const botTurn = state.vsBot && state.turn === 1 && !WAITING.includes(state.phase);
+
   return {
     ...state,
-    id: client.match.toBase58(),
+    id,
     seat,
     joined,
     delegated: client.delegated,
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
-    canClaim: state.phase !== Phase.FINISHED && late > grace,
+    canClaim: state.phase !== Phase.FINISHED && !botTurn && late > grace,
+    payoutLate: payoutLate(id, state),
     players: state.players.map((player) => ({ ...player, wallet: player.wallet.toBase58() })),
   };
 }
@@ -167,9 +182,17 @@ function snapshot() {
   });
 }
 
+async function follow() {
+  await client.refresh();
+  if (!client.state) return;
+
+  await client.nudge();
+  await client.findPayout();
+}
+
 async function watch() {
   // Khi đang gửi lệnh thì chính lệnh đó đọc tài khoản.
-  if (!busy && client.match) await client.refresh().catch(() => {});
+  if (!busy && client.match) await follow().catch((failure) => console.warn(failure));
   setTimeout(watch, REFRESH_MS);
 }
 

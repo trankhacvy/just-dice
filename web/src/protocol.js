@@ -16,7 +16,7 @@ const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111")
 
 export const Ix = Object.freeze({
   CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
-  COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11,
+  COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13,
 });
 export const Phase = Object.freeze({
   LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
@@ -89,6 +89,19 @@ export const draw = (ix, session, match, data = []) =>
     meta(find([Buffer.from("identity")])), meta(VRF), meta(SLOT_HASHES),
     meta(SystemProgram.programId),
   ], data);
+
+/** What `tick` needs, and so what `start` hands to the crank it schedules. */
+const crankKeys = (match) => [
+  meta(match, true), meta(ER_QUEUE, true), meta(find([Buffer.from("identity")])), meta(VRF),
+  meta(SLOT_HASHES), meta(SystemProgram.programId), meta(MAGIC_CONTEXT, true), meta(MAGIC),
+  meta(PROGRAM),
+];
+
+export const start = (session, match) =>
+  build(Ix.START, [meta(session, true, true), ...crankKeys(match)]);
+
+/** The crank's job, which anyone may do: it takes no signer. */
+export const tick = (match) => build(Ix.TICK, crankKeys(match));
 
 export const claimTimeout = (match) => build(Ix.CLAIM_TIMEOUT, [meta(match, true)]);
 

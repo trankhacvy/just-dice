@@ -29,6 +29,7 @@ pub enum Ix {
     Close = 10,
     Settle = 11,
     CallbackRandomness = 12,
+    Tick = 13,
 }
 
 /// Fixed by the delegation program.
@@ -62,6 +63,7 @@ pub fn process_instruction(
         x if x == Ix::ClaimTimeout as u64 => claim_timeout(program_id, accounts),
         x if x == Ix::Close as u64 => close(program_id, accounts),
         x if x == Ix::Settle as u64 => settle(program_id, accounts),
+        x if x == Ix::Tick as u64 => tick(program_id, accounts),
         x if x == Ix::CallbackRandomness as u64 => {
             callback_randomness(program_id, accounts, payload)
         }

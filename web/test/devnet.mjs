@@ -1,78 +1,130 @@
-// A full staked match against the bot on devnet, through the same client the web build uses.
-// Usage: node test/devnet.mjs [stake in SOL]
+// Staked matches on devnet, through the same client the web build uses. Nothing
+// here moves the bot or asks for a payout: the crank has to.
+// Usage: node test/devnet.mjs [bot|friend|abandon]
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Keypair, LAMPORTS_PER_SOL, SystemProgram } from "@solana/web3.js";
 import { Client } from "../src/client.js";
-import { HOUSE, KEEP, Phase, vaultAddress } from "../src/protocol.js";
+import { HOUSE, KEEP, PROGRAM, Phase, decode, vaultAddress } from "../src/protocol.js";
 
 /** The house keeps at least this much so it can match the next stake. */
 const HOUSE_FLOOR = 0.2 * LAMPORTS_PER_SOL;
+const STAKE = 0.02 * LAMPORTS_PER_SOL;
+/** What the second player needs for one stake and its fees. */
+const RIVAL_FUNDS = 0.04 * LAMPORTS_PER_SOL;
+/** A bot turn is a few seconds of pauses and two VRF answers. */
+const WAIT_MS = 45_000;
+/** A silent player has a turn limit of 60 seconds. */
+const ABANDON_MS = 180_000;
+const RESULT = [null, "seat A wins", "seat B wins", "draw"];
 
 const secret = JSON.parse(readFileSync(`${homedir()}/.config/solana/id.json`));
-const keypair = Keypair.fromSecretKey(Uint8Array.from(secret));
-const wallet = {
+const funder = Keypair.fromSecretKey(Uint8Array.from(secret));
+const walletOf = (keypair) => ({
   publicKey: keypair.publicKey,
   sign: async (transaction) => {
     transaction.sign(keypair);
     return transaction;
   },
-};
-const client = new Client({ wallet, session: Keypair.generate() });
-const stake = Math.round(Number(process.argv[2] ?? 0.05) * LAMPORTS_PER_SOL);
+});
+const newClient = (keypair = funder) =>
+  new Client({ wallet: walletOf(keypair), session: Keypair.generate() });
+const client = newClient();
 const sol = (lamports) => (lamports / LAMPORTS_PER_SOL).toFixed(4);
-const hp = (state) => `you ${state.players[0].hp} hp, bot ${state.players[1].hp} hp`;
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-if ((await client.base.getBalance(HOUSE)) < HOUSE_FLOOR) {
-  const top = SystemProgram.transfer({
-    fromPubkey: wallet.publicKey, toPubkey: HOUSE, lamports: HOUSE_FLOOR,
-  });
-  await client.onBase(top);
-  console.log("funded the house");
-}
+const transfer = (toPubkey, lamports) =>
+  client.onBase(SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey, lamports }));
 
-const startBalance = await client.base.getBalance(wallet.publicKey);
-await client.create(stake, true);
-console.log("match", client.match.toBase58(), "pot", sol(await client.base.getBalance(vaultAddress(client.match))), "SOL");
+if ((await client.base.getBalance(HOUSE)) < HOUSE_FLOOR) await transfer(HOUSE, HOUSE_FLOOR);
 
-// A second client only listens: how late does the other player see a move?
-const rival = new Client({ wallet, session: Keypair.generate() });
-await rival.open(client.match.toBase58());
-const delays = [];
-const seen = async () => {
-  const start = performance.now();
-  while (!rival.raw?.equals(client.raw)) {
-    if (!(await rival.nextUpdate(3000))) throw new Error("no push from the rollup");
-  }
-  delays.push(Math.round(performance.now() - start));
+/** Slots 4 and 5 are blank on a new die. */
+const move = {
+  [Phase.DRAFT]: (player, state) =>
+    player.pick(state.pool.findIndex((face) => face !== 0), state.picksMade % 3, 4),
+  [Phase.TURN_START]: (player) => player.roll(),
+  [Phase.CHOOSING]: (player) => player.commit(KEEP),
 };
 
-let state = await client.start();
-while (state.phase === Phase.DRAFT) {
-  // Slots 4 and 5 are blank on a new die; on the bot's turn the program chooses.
-  state = await client.pick(state.pool.findIndex((face) => face !== 0), state.picksMade % 3, 4);
-}
-console.log("draft done");
+/** Each human plays its own seat until the match ends. */
+async function play(players) {
+  const [watcher] = players;
+  const canMove = () => {
+    const { phase, turn } = watcher.state;
+    return phase === Phase.FINISHED || (move[phase] && players[turn]);
+  };
 
-const latencies = [];
-while (state.phase === Phase.TURN_START) {
-  const who = state.turn === 0 ? "you" : "bot";
-  await client.roll();
-  latencies.push(client.vrfMs);
-  state = await client.commit(KEEP);
-  await seen();
-  latencies.push(client.vrfMs);
-  console.log(`turn ${latencies.length / 2} (${who}): ${hp(state)}`);
+  const waits = [];
+  while (true) {
+    const start = Date.now();
+    await watcher.until(canMove, "the other side", WAIT_MS);
+    const { phase, turn } = watcher.state;
+    if (phase === Phase.FINISHED) break;
+
+    if (players.length === 1) waits.push(Date.now() - start);
+    const player = players[turn];
+    await player.until(() => player.state.turn === turn && player.state.phase === phase, "sync");
+    await move[phase](player, player.state);
+  }
+
+  const { turnCount, players: seats, outcome } = watcher.state;
+  console.log(`${RESULT[outcome]} after ${turnCount} turns, hp ${seats[0].hp} - ${seats[1].hp}`);
+  if (waits.length) console.log(`longest wait for the bot: ${Math.max(...waits)} ms`);
 }
 
-state = await client.collect();
-const result = [null, "you win", "bot wins", "draw"][state.outcome];
-latencies.sort((a, b) => a - b);
-console.log(`${result}. wallet change ${sol((await client.base.getBalance(wallet.publicKey)) - startBalance)} SOL (fees and match rent included)`);
-console.log(`payout https://explorer.solana.com/tx/${client.payout}?cluster=devnet`);
-delays.sort((a, b) => a - b);
-console.log(`rival sees a turn after the mover: median ${delays[delays.length >> 1]} ms, max ${delays.at(-1)} ms`);
+async function paidByItself(match, timeout) {
+  const start = Date.now();
+  while (Date.now() - start < timeout) {
+    const account = await client.base.getAccountInfo(match, "confirmed");
+    const state = account.owner.equals(PROGRAM) && decode(account.data);
+    if (state?.settled) {
+      const vault = vaultAddress(match);
+      const [payout] = await client.base.getSignaturesForAddress(vault, { limit: 1 });
+      console.log(`paid without a call after ${Date.now() - start} ms, ${RESULT[state.outcome]}, vault ${sol(await client.base.getBalance(vault))} SOL`);
+      console.log(`https://explorer.solana.com/tx/${payout.signature}?cluster=devnet`);
+      return;
+    }
+    await pause(1000);
+  }
+  throw new Error("the match was never paid");
+}
+
+const scenarios = {
+  async bot() {
+    await client.create(STAKE, true);
+    console.log("match", client.match.toBase58());
+    await client.start();
+    await play([client]);
+    await paidByItself(client.match, WAIT_MS);
+  },
+
+  async friend() {
+    const second = Keypair.generate();
+    await transfer(second.publicKey, RIVAL_FUNDS);
+    const rival = newClient(second);
+    await client.create(STAKE, false);
+    console.log("match", client.match.toBase58());
+    await rival.open(client.match.toBase58());
+    await rival.join();
+    await client.until(() => client.delegated, "rival joined");
+    await client.start();
+    await play([client, rival]);
+    await paidByItself(client.match, WAIT_MS);
+    rival.forget();
+  },
+
+  async abandon() {
+    await client.create(STAKE, true);
+    const match = client.match;
+    console.log("match", match.toBase58());
+    await client.start();
+    client.forget();
+    console.log("started, then walked away");
+    await paidByItself(match, ABANDON_MS);
+  },
+};
+
+await scenarios[process.argv[2] ?? "bot"]();
 // Open sockets would keep Node running.
-rival.forget();
 client.forget();
-console.log(`VRF moves: median ${latencies[latencies.length >> 1]} ms, max ${latencies.at(-1)} ms`);
+process.exit(0);

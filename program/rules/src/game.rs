@@ -119,7 +119,10 @@ impl Game {
     pub fn pick(&mut self, pool_index: u8, die: u8, slot: u8) -> Result<(), RuleError> {
         self.expect(Phase::Draft)?;
 
-        let face = *self.pool.get(pool_index as usize).ok_or(RuleError::BadChoice)?;
+        let face = *self
+            .pool
+            .get(pool_index as usize)
+            .ok_or(RuleError::BadChoice)?;
         if face == Face::Blank || die as usize >= DICE || slot as usize >= SLOTS {
             return Err(RuleError::BadChoice);
         }
@@ -220,7 +223,10 @@ impl Game {
                 continue;
             }
 
-            let neighbours = [die.checked_sub(1), Some(die + 1).filter(|next| *next < DICE)];
+            let neighbours = [
+                die.checked_sub(1),
+                Some(die + 1).filter(|next| *next < DICE),
+            ];
             for other in neighbours.into_iter().flatten() {
                 self.rolled[other] = rng.below(SLOTS as u8);
                 flipped[other] = true;

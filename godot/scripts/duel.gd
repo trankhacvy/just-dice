@@ -154,9 +154,9 @@ func _apply() -> void:
 		_update_fight(state)
 	shown = state
 
-	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
+	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
 		int(state.seat), state.joined, state.settled, picked, reroll, snap.busy, state.canClaim,
-		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling()]
+		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling(), state.payoutLate, snap.payout]
 	if phase == Phase.FINISHED:
 		_show("result", key, _draw_result)
 	elif snap.busy in ENTERING or state.joined and phase < Phase.DRAFT:
@@ -222,11 +222,12 @@ func _play(before: Dictionary, state: Dictionary) -> void:
 	_fight.announce(int(before.turn) == _me(state))
 	await _fight.play(before, state, _me(state))
 	reroll = KEEP
-	shown = {}
+	# Giữ lượt vừa diễn: bot có thể đã đánh xong lượt kế trong lúc đó.
+	shown = state
 	animating = false
 
 
-## Lượt của bot, bắt đầu trận và nhận thưởng không cần bấm.
+## Bắt đầu trận không cần bấm, và nhận thưởng nếu crank trễ. Bot do chain đi lượt.
 func _automate(elapsed: float) -> void:
 	var state = snap.match
 	if state == null or snap.busy != "" or _fight.is_rolling():
@@ -238,29 +239,16 @@ func _automate(elapsed: float) -> void:
 	_idle += elapsed
 	if _idle < BOT_DELAY or snap.error != "" or int(state.seat) < 0:
 		return
-	var bot: bool = state.vsBot and int(state.turn) == 1
 	var action := ""
-	var args := []
 	match phase:
 		Phase.LOBBY:
 			if state.joined and state.delegated:
 				action = "start"
-		Phase.DRAFT:
-			if bot:
-				action = "pick"
-				args = [0, 0, 0]
-		Phase.TURN_START:
-			if bot:
-				action = "roll"
-		Phase.CHOOSING:
-			if bot:
-				action = "commit"
-				args = [KEEP]
 		Phase.FINISHED:
 			# Chỉ một bên tự trả thưởng. Phantom hỏi chữ ký nên để người chơi bấm.
 			var outcome := int(state.outcome)
 			var payer: bool = state.vsBot or outcome == int(state.seat) + 1 or outcome == 3 and int(state.seat) == 0
-			if payer and not state.settled and snap.wallet.kind == "browser":
+			if payer and state.payoutLate and snap.wallet.kind == "browser":
 				action = "collect"
 	if action == "":
 		return
@@ -270,7 +258,7 @@ func _automate(elapsed: float) -> void:
 		return
 	_tried[key] = true
 	_idle = 0.0
-	_run(action, args)
+	_run(action)
 
 
 # ---------- mảnh dùng lại ----------
@@ -529,7 +517,9 @@ func _draw_result() -> void:
 	_coin_line(_screen, amount, 500, 72, DuelUi.GOOD if won else DuelUi.CREAM)
 
 	var busy: bool = snap.busy != ""
-	if not state.settled and not busy:
+	if not state.settled and not state.payoutLate:
+		DuelUi.label(_screen, "Paying out", Rect2(0, 800, 720, 60), 40, DuelUi.CREAM)
+	if state.payoutLate and not busy:
 		DuelUi.button(_screen, load("res://assets/ui/shop/button-green.png"), Rect2(150, 760, 420, 140),
 			"COLLECT", 60, func(): _run("collect"))
 	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 930, 460, 164),

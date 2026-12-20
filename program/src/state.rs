@@ -125,8 +125,8 @@ fn fighter(view: &<Player as Decodable>::View<'_>) -> Fighter {
 
 fn player(fighter: &Fighter, wallet: &Address, session: &Address) -> Player {
     Player {
-        wallet: wallet.clone(),
-        session: session.clone(),
+        wallet: *wallet,
+        session: *session,
         hp: fighter.hp,
         shield: fighter.shield,
         poison_damage: fighter.poison_damage,
@@ -179,8 +179,8 @@ pub fn load(program_id: &Address, account: &AccountView) -> Result<(Game, Meta),
         stake: view.stake(),
         deadline: view.deadline(),
         nonce: view.nonce(),
-        wallets: [a.wallet().clone(), b.wallet().clone()],
-        sessions: [a.session().clone(), b.session().clone()],
+        wallets: [*a.wallet(), *b.wallet()],
+        sessions: [*a.session(), *b.session()],
     };
 
     Ok((game, meta))

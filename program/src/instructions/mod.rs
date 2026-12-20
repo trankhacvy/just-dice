@@ -1,14 +1,17 @@
+mod crank;
 mod lobby;
 mod money;
 mod play;
 mod rollup;
+mod tick;
 
 pub use lobby::{cancel, create, join};
 pub use money::settle;
 pub use play::{callback_randomness, claim_timeout, commit, pick, retry, roll, start};
 pub use rollup::{callback_undelegate, close, delegate};
+pub use tick::tick;
 
-use dice_duel_rules::{RuleError, Seat};
+use dice_duel_rules::{Game, Outcome, Phase, RuleError, Seat};
 use pinocchio::{
     error::ProgramError,
     sysvars::{clock::Clock, Sysvar},
@@ -47,6 +50,40 @@ fn rule(error: RuleError) -> ProgramError {
         RuleError::WrongPhase => Error::WrongPhase.into(),
         RuleError::BadChoice => Error::BadChoice.into(),
     }
+}
+
+/// Whether the match waits for the oracle and not for a player.
+fn waits_on_oracle(game: &Game) -> bool {
+    matches!(
+        game.phase,
+        Phase::Dealing | Phase::Rolling | Phase::Resolving
+    )
+}
+
+fn is_bot_turn(game: &Game, meta: &Meta) -> bool {
+    meta.vs_bot && game.turn == Seat::B
+}
+
+/// How a match nobody is moving ends, once it is late enough to end it.
+fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
+    // While waiting on the oracle nobody is at fault, so the limit is longer. It
+    // is as long for a stuck bot, which only happens without a crank.
+    let grace = if waits_on_oracle(game) || is_bot_turn(game, meta) {
+        STALL_SECONDS
+    } else {
+        0
+    };
+    if game.phase == Phase::Finished || now <= meta.deadline.saturating_add(grace) {
+        return None;
+    }
+
+    // Nobody is at fault for a silent oracle or an unstarted match.
+    if waits_on_oracle(game) || game.phase == Phase::Lobby {
+        return Some(Outcome::Draw);
+    }
+    // Anyone can move a stuck bot with `tick`, so leaving it stuck loses too.
+    let at_fault = if meta.vs_bot { Seat::A } else { game.turn };
+    Some(Outcome::win(at_fault.other()))
 }
 
 /// A seated human, by wallet or session key.

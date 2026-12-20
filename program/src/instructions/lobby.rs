@@ -95,7 +95,7 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         stake,
         deadline: lobby_deadline()?,
         nonce: 0,
-        wallets: [creator.address().clone(), Address::default()],
+        wallets: [*creator.address(), Address::default()],
         sessions: [Address::new_from_array(*session), Address::default()],
     };
     store(match_account, &Game::default(), &meta)
@@ -118,7 +118,7 @@ pub fn join(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Prog
     }
     require_address(vault, &find_vault(match_account.address(), program_id).0)?;
 
-    meta.wallets[Seat::B as usize] = joiner.address().clone();
+    meta.wallets[Seat::B as usize] = *joiner.address();
     meta.sessions[Seat::B as usize] = Address::new_from_array(session);
     meta.deadline = lobby_deadline()?;
     store(match_account, &game, &meta)?;
@@ -155,5 +155,12 @@ pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     meta.settled = true;
     store(match_account, &game, &meta)?;
 
-    pay_out(program_id, match_account, vault, wallet_a, wallet_b, outcome)
+    pay_out(
+        program_id,
+        match_account,
+        vault,
+        wallet_a,
+        wallet_b,
+        outcome,
+    )
 }

@@ -28,10 +28,14 @@ pub fn bot_pick(game: &Game) -> Option<BotPick> {
 
     let fighter = &game.fighters[game.turn as usize];
     let start = game.picks_made as usize % DICE;
-    let (die, slot) = (0..DICE).map(|offset| (start + offset) % DICE).find_map(|die| {
-        let slot = fighter.faces[die].iter().position(|face| *face == Face::Blank)?;
-        Some((die, slot))
-    })?;
+    let (die, slot) = (0..DICE)
+        .map(|offset| (start + offset) % DICE)
+        .find_map(|die| {
+            let slot = fighter.faces[die]
+                .iter()
+                .position(|face| *face == Face::Blank)?;
+            Some((die, slot))
+        })?;
 
     Some(BotPick {
         pool_index: pool_index as u8,
@@ -54,5 +58,8 @@ pub fn bot_reroll(game: &Game) -> Option<u8> {
         }
     }
 
-    faces.iter().position(|face| *face == Face::Blank).map(|die| die as u8)
+    faces
+        .iter()
+        .position(|face| *face == Face::Blank)
+        .map(|die| die as u8)
 }

@@ -13,6 +13,9 @@ const TURN_SECONDS = 60;
 const TX_MS = 1500;
 const VRF_MS = 300;
 const RIVAL_MS = 1100;
+// Bot chờ lâu hơn trước khi gieo, để lượt trước diễn xong.
+const BOT_ROLL_MS = 4000;
+const PAYOUT_MS = 1500;
 const JOIN_MS = 4000;
 const AIRDROP = 0.5 * LAMPORTS_PER_SOL;
 
@@ -95,11 +98,15 @@ export class FakeClient {
     Object.assign(this.state, { phase: Phase.FINISHED, outcome: 1, settled: true });
   }
 
-  /** Đối thủ giả trong trận mời bạn: tự nhận kèo và tự đánh. */
+  /** Phần việc của đối thủ và của crank: nhận kèo, đi lượt, trả thưởng. */
   async refresh() {
     const state = this.state;
     if (!state) return null;
     const waited = Date.now() - this.changed;
+    if (state.phase === Phase.FINISHED) {
+      if (!state.settled && waited > PAYOUT_MS) this.payOut();
+      return state;
+    }
     const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
     if (!joined && this.seat === 0 && waited > JOIN_MS) {
@@ -109,7 +116,8 @@ export class FakeClient {
       return state;
     }
     const rival = 1 - Math.max(this.seat, 0);
-    if (state.vsBot || !joined || waited < RIVAL_MS) return state;
+    const rolls = state.vsBot && state.phase === Phase.TURN_START;
+    if (!joined || waited < (rolls ? BOT_ROLL_MS : RIVAL_MS)) return state;
     if (state.phase === Phase.LOBBY && this.seat === 1) await this.start();
     else if (state.turn !== rival) return state;
     else if (state.phase === Phase.DRAFT) await this.pick();
@@ -252,10 +260,17 @@ export class FakeClient {
     Object.assign(this.state, { phase: Phase.FINISHED, outcome: this.seat + 1 });
   }
 
+  async nudge() {}
+
+  async findPayout() {}
+
   async collect() {
     await pause(TX_MS);
+    if (!this.state.settled) this.payOut();
+  }
+
+  payOut() {
     const state = this.state;
-    if (state.settled) return;
     if (state.outcome === this.seat + 1) this.lamports += state.stake * 2;
     if (state.outcome === 3) this.lamports += state.stake;
     state.settled = true;

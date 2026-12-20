@@ -1,6 +1,6 @@
 //! Moves. They run on the rollup, and randomness arrives by VRF callback.
 
-use dice_duel_rules::{bot_pick, bot_reroll, Game, Outcome, Phase, Rng, Seat};
+use dice_duel_rules::{Game, Phase, Rng};
 use ephemeral_rollups_pinocchio::vrf::{
     program_identity_pda, scoped_vrf_identity, RequestRandomness, RequestRandomnessCpi,
     IDENTITY_SEED,
@@ -12,8 +12,10 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use super::{is_player, next_deadline, now, require_signer, rule, Error, STALL_SECONDS};
-use crate::state::{load, store, Meta};
+use super::{
+    crank, expiry, is_player, next_deadline, now, require_signer, rule, waits_on_oracle, Error,
+};
+use crate::state::{load, store, Meta, MATCH_SEED};
 use crate::Ix;
 
 const KEEP: u8 = u8::MAX;
@@ -28,20 +30,11 @@ const ORACLE_QUEUES: [Address; 2] = [
     Address::from_str_const("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc"),
 ];
 
-fn is_bot_turn(game: &Game, meta: &Meta) -> bool {
-    meta.vs_bot && game.turn == Seat::B
-}
-
-/// The turn player moves. On the bot's turn the human sends the transaction.
+/// The turn player moves. The bot's moves only come from `tick`.
 fn require_mover(signer: &AccountView, game: &Game, meta: &Meta) -> ProgramResult {
     require_signer(signer)?;
 
-    let seat = if is_bot_turn(game, meta) {
-        Seat::A
-    } else {
-        game.turn
-    };
-    if !meta.controls(seat, signer.address()) {
+    if !meta.controls(game.turn, signer.address()) {
         return Err(Error::NotYourMove.into());
     }
     Ok(())
@@ -57,18 +50,18 @@ fn require_player(signer: &AccountView, meta: &Meta) -> ProgramResult {
 }
 
 /// Accounts of every instruction that asks the oracle for randomness.
-struct Vrf<'a> {
-    signer: &'a AccountView,
-    match_account: &'a AccountView,
-    oracle_queue: &'a AccountView,
-    program_identity: &'a AccountView,
-    vrf_program: &'a AccountView,
-    slot_hashes: &'a AccountView,
-    system_program: &'a AccountView,
+pub(super) struct Vrf<'a> {
+    pub(super) signer: &'a AccountView,
+    pub(super) match_account: &'a AccountView,
+    pub(super) oracle_queue: &'a AccountView,
+    pub(super) program_identity: &'a AccountView,
+    pub(super) vrf_program: &'a AccountView,
+    pub(super) slot_hashes: &'a AccountView,
+    pub(super) system_program: &'a AccountView,
 }
 
 impl<'a> Vrf<'a> {
-    fn parse(accounts: &'a [AccountView]) -> Result<Self, ProgramError> {
+    pub(super) fn parse(accounts: &'a [AccountView]) -> Result<Self, ProgramError> {
         let [signer, match_account, oracle_queue, program_identity, vrf_program, slot_hashes, system_program] =
             accounts
         else {
@@ -86,15 +79,20 @@ impl<'a> Vrf<'a> {
     }
 
     /// Saves the match under a new nonce, then asks for randomness.
-    fn request(&self, program_id: &Address, game: &Game, mut meta: Meta) -> ProgramResult {
+    pub(super) fn request(
+        &self,
+        program_id: &Address,
+        game: &Game,
+        mut meta: Meta,
+    ) -> ProgramResult {
         meta.nonce = meta.nonce.wrapping_add(1);
         meta.deadline = next_deadline()?;
         store(self.match_account, game, &meta)?;
 
-        self.send(program_id, meta.nonce)
+        self.send(program_id, &meta)
     }
 
-    fn send(&self, program_id: &Address, nonce: u32) -> ProgramResult {
+    pub(super) fn send(&self, program_id: &Address, meta: &Meta) -> ProgramResult {
         if self.vrf_program.address() != &VRF_PROGRAM
             || !ORACLE_QUEUES.contains(self.oracle_queue.address())
         {
@@ -106,13 +104,23 @@ impl<'a> Vrf<'a> {
             return Err(ProgramError::InvalidSeeds);
         }
 
-        let nonce = nonce.to_le_bytes();
+        let nonce = meta.nonce.to_le_bytes();
         let mut caller_seed = [0; 32];
         caller_seed[..4].copy_from_slice(&nonce);
 
         let bump = [bump];
         let seeds = [Seed::from(IDENTITY_SEED), Seed::from(&bump)];
         let mut request = [0_u8; RequestRandomness::serialized_size_for(8, 1, 4)];
+
+        // The match pays when nobody signs, so it has to sign for itself.
+        let match_id = meta.match_id.to_le_bytes();
+        let match_bump = [meta.bump];
+        let match_seeds = [
+            Seed::from(MATCH_SEED),
+            Seed::from(meta.creator().as_ref()),
+            Seed::from(&match_id),
+            Seed::from(&match_bump),
+        ];
 
         RequestRandomnessCpi {
             payer: self.signer,
@@ -134,12 +142,21 @@ impl<'a> Vrf<'a> {
                 }],
             },
         }
-        .invoke_signed(&mut request, &[Signer::from(&seeds)])
+        .invoke_signed(
+            &mut request,
+            &[Signer::from(&seeds), Signer::from(&match_seeds)],
+        )
     }
 }
 
+/// Starts the draft and the crank that runs `tick` from then on.
 pub fn start(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let vrf = Vrf::parse(accounts)?;
+    let [_signer, match_account, oracle_queue, program_identity, vrf_program, slot_hashes, system_program, magic_context, magic_program, program] =
+        accounts
+    else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    let vrf = Vrf::parse(&accounts[..7])?;
     let (mut game, meta) = load(program_id, vrf.match_account)?;
 
     require_player(vrf.signer, &meta)?;
@@ -148,24 +165,34 @@ pub fn start(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     }
     game.start().map_err(rule)?;
 
+    crank::schedule(
+        program_id,
+        &meta,
+        &[
+            match_account,
+            oracle_queue,
+            program_identity,
+            vrf_program,
+            slot_hashes,
+            system_program,
+            magic_context,
+            magic_program,
+            program,
+        ],
+    )?;
     vrf.request(program_id, &game, meta)
 }
 
-/// Data: pool index, die, slot. Ignored on the bot's turn.
+/// Data: pool index, die, slot.
 pub fn pick(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     let [signer, match_account] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    let &[mut pool_index, mut die, mut slot] = data else {
+    let &[pool_index, die, slot] = data else {
         return Err(ProgramError::InvalidInstructionData);
     };
     let (mut game, mut meta) = load(program_id, match_account)?;
     require_mover(signer, &game, &meta)?;
-
-    if game.phase == Phase::Draft && is_bot_turn(&game, &meta) {
-        let choice = bot_pick(&game).ok_or(ProgramError::from(Error::BadChoice))?;
-        (pool_index, die, slot) = (choice.pool_index, choice.die, choice.slot);
-    }
     game.pick(pool_index, die, slot).map_err(rule)?;
 
     meta.deadline = next_deadline()?;
@@ -182,7 +209,7 @@ pub fn roll(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     vrf.request(program_id, &game, meta)
 }
 
-/// Data: die to reroll, or 255 to keep. Ignored on the bot's turn.
+/// Data: die to reroll, or 255 to keep.
 pub fn commit(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
     let vrf = Vrf::parse(accounts)?;
     let &[die] = data else {
@@ -191,10 +218,7 @@ pub fn commit(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     let (mut game, meta) = load(program_id, vrf.match_account)?;
     require_mover(vrf.signer, &game, &meta)?;
 
-    let mut reroll = Some(die).filter(|die| *die != KEEP);
-    if game.phase == Phase::Choosing && is_bot_turn(&game, &meta) {
-        reroll = bot_reroll(&game);
-    }
+    let reroll = Some(die).filter(|die| *die != KEEP);
     game.commit(reroll).map_err(rule)?;
 
     vrf.request(program_id, &game, meta)
@@ -207,14 +231,14 @@ pub fn retry(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let (game, meta) = load(program_id, vrf.match_account)?;
 
     require_player(vrf.signer, &meta)?;
-    if !matches!(game.phase, Phase::Dealing | Phase::Rolling | Phase::Resolving) {
+    if !waits_on_oracle(&game) {
         return Err(Error::WrongPhase.into());
     }
     if now()? <= meta.deadline {
         return Err(Error::TooEarly.into());
     }
 
-    vrf.send(program_id, meta.nonce)
+    vrf.send(program_id, &meta)
 }
 
 /// Data: randomness, then the nonce of the request it answers.
@@ -266,24 +290,7 @@ pub fn claim_timeout(program_id: &Address, accounts: &[AccountView]) -> ProgramR
         return Err(Error::WrongPhase.into());
     }
 
-    // While waiting on the oracle nobody is at fault, so the limit is longer.
-    let waits_on_oracle = matches!(
-        game.phase,
-        Phase::Dealing | Phase::Rolling | Phase::Resolving
-    );
-    let grace = if waits_on_oracle { STALL_SECONDS } else { 0 };
-    if now()? <= meta.deadline.saturating_add(grace) {
-        return Err(Error::TooEarly.into());
-    }
-
-    // A match the oracle abandoned, or nobody started, is refunded.
-    let outcome = if waits_on_oracle || game.phase == Phase::Lobby {
-        Outcome::Draw
-    } else {
-        // The human sends the bot's moves, so silence against a bot is always theirs.
-        let at_fault = if meta.vs_bot { Seat::A } else { game.turn };
-        Outcome::win(at_fault.other())
-    };
+    let outcome = expiry(&game, &meta, now()?).ok_or(ProgramError::from(Error::TooEarly))?;
     game.finish(outcome);
 
     store(match_account, &game, &meta)

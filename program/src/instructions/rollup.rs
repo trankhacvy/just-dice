@@ -45,7 +45,7 @@ pub fn delegate(program_id: &Address, accounts: &[AccountView]) -> ProgramResult
     meta.deadline = lobby_deadline()?;
     store(match_account, &game, &meta)?;
 
-    let creator = meta.creator().clone();
+    let creator = *meta.creator();
     let match_id = meta.match_id.to_le_bytes();
     DelegateAccountCpiBuilder::new(
         payer,
@@ -78,8 +78,8 @@ pub fn close(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     }
 
     let mut data = [0_u8; INTENT_BUNDLE_SIZE];
-    MagicIntentBundleBuilder::new(signer.clone(), magic_context.clone(), magic_program.clone())
-        .commit_and_undelegate(&[match_account.clone()])
+    MagicIntentBundleBuilder::new(*signer, *magic_context, *magic_program)
+        .commit_and_undelegate(&[*match_account])
         .build_and_invoke(&mut data)
 }
 

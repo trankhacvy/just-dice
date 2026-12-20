@@ -9,6 +9,12 @@ const BASE_POLL_MS = 400;
 const ER_POLL_MS = 30;
 /** Read the account if no push arrives for this long. */
 const PUSH_WAIT_MS = 600;
+/** The crank pays out within seconds of the last move. */
+const PAYOUT_WAIT_MS = 8_000;
+/** A crank that has not acted for this long has stopped. */
+const STALLED_MS = 12_000;
+/** The phases in which the bot has a move to make. */
+const BOT_MOVES = [Phase.DRAFT, Phase.TURN_START, Phase.CHOOSING];
 
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
@@ -56,6 +62,7 @@ export class Client {
     this.delegated = false;
     this.vrfMs = 0;
     this.payout = "";
+    this.changedAt = Date.now();
   }
 
   async open(address) {
@@ -123,6 +130,7 @@ export class Client {
   }
 
   load(data) {
+    if (!this.raw?.equals(data)) this.changedAt = Date.now();
     this.raw = Buffer.from(data);
     this.state = program.decode(this.raw);
   }
@@ -168,9 +176,9 @@ export class Client {
     });
   }
 
-  async until(check, label) {
+  async until(check, label, timeout = TIMEOUT_MS) {
     const start = Date.now();
-    while (Date.now() - start < TIMEOUT_MS) {
+    while (Date.now() - start < timeout) {
       if (this.state && check()) return this.state;
       if (!(await this.nextUpdate(PUSH_WAIT_MS))) await this.refresh();
     }
@@ -215,18 +223,24 @@ export class Client {
     return this.until(() => !this.raw.equals(before), "move");
   }
 
-  async draw(ix, data) {
+  draw(ix, data) {
+    return this.random(program.draw(ix, this.session.publicKey, this.match, data));
+  }
+
+  /** Sends a move that asks VRF and waits for the answer. */
+  async random(instruction) {
     const start = Date.now();
     const before = this.raw;
-    await this.onRollup(program.draw(ix, this.session.publicKey, this.match, data));
+    await this.onRollup(instruction);
     const state = await this.until(
       () => !this.raw.equals(before) && !WAITING.includes(this.state.phase), "randomness");
     this.vrfMs = Date.now() - start;
     return state;
   }
 
+  /** Also schedules the crank that plays the bot, ends idle matches and pays out. */
   start() {
-    return this.draw(Ix.START);
+    return this.random(program.start(this.session.publicKey, this.match));
   }
 
   pick(index, die, slot) {
@@ -259,10 +273,13 @@ export class Client {
     return this.until(() => !this.delegated, "commit to Solana");
   }
 
-  /** Pays the vault out, closing first if the match is still on the rollup. */
+  /** Waits for the crank's payout, and does it by hand if none comes. */
   async collect() {
     await this.refresh();
-    if (this.delegated) await this.tolerate(() => this.close(), () => !this.delegated);
+    await this.until(() => this.state.settled, "payout", PAYOUT_WAIT_MS).catch(() => {});
+    if (!this.state.settled && this.delegated) {
+      await this.tolerate(() => this.close(), () => !this.delegated);
+    }
     if (this.state.settled) return this.state;
 
     const pay = async () => {
@@ -273,7 +290,28 @@ export class Client {
     return this.state;
   }
 
-  /** The other player may do the same step first: that is success too. */
+  /** Does the crank's job if it has stopped: move the bot, or close and pay. */
+  async nudge() {
+    if (!this.delegated || Date.now() - this.changedAt < STALLED_MS) return;
+
+    const { phase, turn, vsBot } = this.state;
+    const botWaits = vsBot && turn === 1 && BOT_MOVES.includes(phase);
+    if (!botWaits && phase !== Phase.FINISHED) return;
+
+    this.changedAt = Date.now();
+    await this.onRollup(program.tick(this.match));
+  }
+
+  /** The crank's payout is not a transaction of ours: look it up for the receipt. */
+  async findPayout() {
+    if (this.payout || !this.state?.settled) return;
+
+    const vault = program.vaultAddress(this.match);
+    const [latest] = await this.base.getSignaturesForAddress(vault, { limit: 1 });
+    this.payout = latest?.signature ?? "";
+  }
+
+  /** The other party may do the same step first: that is success too. */
   async tolerate(step, done) {
     try {
       await step();

@@ -7,10 +7,10 @@ Devnet: `Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY`
 ```sh
 cargo build-sbf --tools-version v1.54 --arch v3
 cargo test -p dice-duel-rules       # game rules
-(cd tests-svm && cargo test)        # full matches in-process
+(cd tests-svm && cargo test)        # full matches in-process, crank included
 solana program deploy target/deploy/dice_duel.so --program-id keys/program.json \
   --url https://rpc.magicblock.app/devnet --use-rpc   # needs Solana CLI 4.x
-(cd ../web && npm i && npm run devnet)   # a full match on devnet
+(cd ../web && npm i && npm run devnet)   # a bot match on devnet; also: friend, abandon
 ```
 
 The rollup caches the program: wait about a minute after a deploy.
@@ -20,8 +20,8 @@ The rollup caches the program: wait about a minute after a deploy.
 
 ```
 Solana:  create -> join -> delegate
-Rollup:  start -> pick x6 -> (roll -> commit) repeat -> close
-Solana:  settle
+Rollup:  start -> pick x6 -> (roll -> commit) repeat
+Solana:  settle, run by a Magic Action
 ```
 
 Stakes (0.01 to 0.1 SOL) sit in a vault at `["vault", match]`. The bot's stake comes from `["house"]`.
@@ -44,6 +44,25 @@ Data starts with a u64 LE tag. Account order is in `src/instructions`.
 | 9 | claim_timeout | |
 | 10 | close | |
 | 11 | settle | |
+| 13 | tick | |
+
+12 is the VRF callback.
+
+## Crank
+
+`start` schedules a rollup crank that calls `tick` once a second. There is no server.
+Each call does at most one thing, and returns `Ok` when there is nothing to do,
+since the rollup drops a crank that keeps failing:
+
+- moves the bot
+- ends a match whose player went silent
+- asks VRF again if the oracle did not answer
+- on a finished match, commits and undelegates it with a Magic Action that runs `settle`
+
+The match PDA owns the crank, so no player can cancel it. `tick` takes no signer,
+so anyone can do its job if the crank stops. `close`, `settle` and `claim_timeout`
+still work by hand. A bot turn nobody moves for 5 minutes past its limit counts
+against the human.
 
 ## Match account offsets
 
@@ -53,4 +72,7 @@ Player: wallet 0, session 32, hp 64, shield 65, poison damage 66, poison turns 6
 ## Known limits
 
 - No way to withdraw from the house or reclaim match rent.
+- The crank does not reach a lobby: an unstarted match is cancelled by hand.
+- Crank task ids are shared by everyone on the rollup, so someone could take a match's id first. The stakes still come out: `tick` and `claim_timeout` work by hand.
+- Magic Action fees on mainnet are unverified.
 - The bot's rules are public, so a good player may drain the house.

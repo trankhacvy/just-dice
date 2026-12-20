@@ -58,9 +58,9 @@ pub fn second_wallet(program_id: &Address, meta: &Meta) -> Address {
     if meta.vs_bot {
         find_house(program_id).0
     } else if meta.has_both_players() {
-        meta.wallets[1].clone()
+        meta.wallets[1]
     } else {
-        meta.creator().clone()
+        *meta.creator()
     }
 }
 
@@ -107,7 +107,8 @@ pub fn pay_out(
 
 /// Anyone may call: the money only goes to the recorded players.
 pub fn settle(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [match_account, vault, wallet_a, wallet_b, _system_program] = accounts else {
+    // As a Magic Action, the delegation program appends accounts of its own.
+    let [match_account, vault, wallet_a, wallet_b, _system_program, ..] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
 
@@ -127,5 +128,12 @@ pub fn settle(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     meta.settled = true;
     store(match_account, &game, &meta)?;
 
-    pay_out(program_id, match_account, vault, wallet_a, wallet_b, game.outcome)
+    pay_out(
+        program_id,
+        match_account,
+        vault,
+        wallet_a,
+        wallet_b,
+        game.outcome,
+    )
 }
