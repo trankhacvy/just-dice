@@ -28,14 +28,15 @@ Test in the browser, never only with unit tests, whenever a change touches what 
 
 ## Money and keys
 
-- Program id `Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY`. Devnet only.
+- Program id on `v2` and its branches: `FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X` (`keys/program-v2.json`). Devnet only.
+- `main` is the hackathon build on `Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY` (`keys/program.json`). Never deploy `v2` code to it.
 - Never commit `program/keys/` or `web/demo-bank.json`.
 - A change that moves lamports gets a test for the wrong signer and the wrong account, and an independent review.
 - Deploying the program needs the owner's go, and Agave CLI 4.x (`solana --version`).
 
 ```sh
 cd program && cargo build-sbf --tools-version v1.54 --arch v3
-solana program deploy target/deploy/dice_duel.so --program-id keys/program.json -u https://rpc.magicblock.app/devnet --use-rpc
+solana program deploy target/deploy/dice_duel.so --program-id keys/program-v2.json -u https://rpc.magicblock.app/devnet --use-rpc
 ```
 
 ## Issue tracker
@@ -50,7 +51,7 @@ Work is tracked in GitHub Issues at `trankhacvy/just-dice`. Never use Linear in 
 ## Branches and pull requests
 
 - Commit or push only when the owner asks.
-- Issue work branches off `main` as `<issue number>-<short-slug>`, for example `7-fix-wallet-sheet`.
+- `main` is frozen for the hackathon. Issue work branches off `v2` and its PR targets `v2`, as `<issue number>-<short-slug>`, for example `7-fix-wallet-sheet`.
 - One issue per PR. The body follows `.github/pull_request_template.md` and starts its `## Why` with `Fixes #N`.
 - Never merge. The owner merges.
 - Commit messages are short and plain. No co-author lines and no session links.
