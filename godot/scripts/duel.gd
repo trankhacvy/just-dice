@@ -1,0 +1,634 @@
+extends Control
+## Điều khiển Dice Duel: đọc trạng thái, chọn màn, tự đi lượt của bot.
+## Ví và chain nằm trong web/src (window.duel). Thêm ?fake vào địa chỉ để chơi với chain giả.
+
+enum Phase { LOBBY, DEALING, DRAFT, TURN_START, ROLLING, CHOOSING, RESOLVING, FINISHED }
+enum Sheet { NONE, WALLET, MENU, MY_DICE, RIVAL_DICE }
+
+const KEEP := 255
+const POLL_SECONDS := 0.12
+const BOT_DELAY := 0.9
+## Nhãn busy của window.duel khi đang vào trận.
+const ENTERING := ["Staking", "Joining"]
+const STUCK_SECONDS := 15.0
+const STAKES := [0.02, 0.05, 0.1]
+const MIN_WALLET_SOL := 0.02
+## Thứ tự draft: A B B A A B, tính từ người chọn trước.
+const SNAKE := [0, 1, 1, 0, 0, 1]
+const FOE := preload("res://scenes/foe_doi.tscn")
+
+var snap := {}
+var shown := {}
+var animating := false
+var stake := 0.05
+var picked := -1
+var reroll := KEEP
+var sheet := Sheet.NONE
+var inspected := 0
+
+var _fight: DuelFight
+var _screen := Control.new()
+var _status: Label
+var _sheet := Control.new()
+var _toast := Control.new()
+var _screen_name := ""
+var _keys := {}
+var _poll := 0.0
+var _idle := 0.0
+var _waiting := 0.0
+var _copied := false
+## Việc tự động đã làm, để không lặp lại khi nó thất bại.
+var _tried := {}
+
+
+func _ready() -> void:
+	var skin := Theme.new()
+	skin.default_font = load("res://assets/ui/font.tres")
+	theme = skin
+
+	var base := ColorRect.new()
+	base.color = Color(0.075, 0.047, 0.035)
+	base.size = Vector2(720, 1280)
+	add_child(base)
+	DuelUi.picture(self, load("res://assets/ui/background.png"), Rect2(0, 0, 720, 1280),
+		TextureRect.STRETCH_KEEP_ASPECT_COVERED)
+
+	_fight = DuelFight.new()
+	_fight.visible = false
+	add_child(_fight)
+	_fight.dice_opened.connect(func(mine): _open_sheet(Sheet.MY_DICE if mine else Sheet.RIVAL_DICE))
+	_fight.die_tapped.connect(func(i):
+		reroll = KEEP if reroll == i else i)
+
+	for layer in [_screen, _sheet, _toast]:
+		layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(layer)
+
+
+func _process(delta: float) -> void:
+	_poll += delta
+	if _poll < POLL_SECONDS:
+		return
+	var elapsed := _poll
+	_poll = 0.0
+	if not _read():
+		return
+
+	_draw_toast()
+	if animating:
+		return
+	_apply()
+	_update_status()
+	_draw_sheet()
+	_automate(elapsed)
+
+
+func _read() -> bool:
+	if not OS.has_feature("web"):
+		return false
+	var raw = JavaScriptBridge.eval("window.duel ? window.duel.snapshot() : ''", true)
+	if raw == null or raw == "":
+		return false
+	snap = JSON.parse_string(raw)
+	return true
+
+
+func _run(action: String, args := []) -> void:
+	JavaScriptBridge.eval("window.duel.run(...%s)" % JSON.stringify([action] + args), true)
+
+
+func _js(method: String, text: String) -> void:
+	JavaScriptBridge.eval("window.duel.%s(%s)" % [method, JSON.stringify(text)], true)
+
+
+## Xoá và vẽ lại một lớp khi khoá của nó đổi.
+func _redraw(layer: Control, key: String, draw: Callable) -> bool:
+	if _keys.get(layer, "") == key:
+		return false
+	_keys[layer] = key
+	for child in layer.get_children():
+		child.queue_free()
+	draw.call()
+	return true
+
+
+func _show(name: String, key: String, draw: Callable) -> void:
+	if _redraw(_screen, name + "|" + key, draw) and name != _screen_name:
+		_screen_name = name
+		DuelUi.enter(_screen)
+
+
+func _me(state: Dictionary) -> int:
+	return maxi(int(state.seat), 0)
+
+
+func _poor(amount: float) -> bool:
+	return float(snap.wallet.sol) < amount + MIN_WALLET_SOL
+
+
+# ---------- chọn màn ----------
+
+func _apply() -> void:
+	var state = snap.match
+	if state == null:
+		shown = {}
+		_tried = {}
+		picked = -1
+		_copied = false
+		_fight.visible = false
+		_fight.close_tray()
+		if snap.busy in ENTERING:
+			_show("starting", "", _draw_starting)
+			return
+		_show("home", "%s|%.3f|%s" % [stake, snap.wallet.sol, snap.busy], _draw_home)
+		return
+
+	if _resolved(state):
+		_play(shown, state)
+		return
+
+	var phase := int(state.phase)
+	var fighting: bool = state.joined and phase >= Phase.TURN_START
+	_fight.visible = fighting
+	if fighting:
+		_update_fight(state)
+	shown = state
+
+	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
+		int(state.seat), state.joined, state.settled, picked, reroll, snap.busy, state.canClaim,
+		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling()]
+	if phase == Phase.FINISHED:
+		_show("result", key, _draw_result)
+	elif snap.busy in ENTERING or state.joined and phase < Phase.DRAFT:
+		# Khoá cố định để xúc xắc không bị dựng lại giữa chừng.
+		_show("starting", "stuck" if _waiting > STUCK_SECONDS else "", _draw_starting)
+	elif not state.joined:
+		_show("invited" if int(state.seat) < 0 else "waiting", key,
+			_draw_invited if int(state.seat) < 0 else _draw_waiting)
+	elif phase == Phase.DRAFT:
+		_show("draft", key, _draw_draft)
+	else:
+		_show("fight", "%s|%d" % [key, phase], _draw_fight)
+
+
+func _update_fight(state: Dictionary) -> void:
+	var phase := int(state.phase)
+	if phase == Phase.FINISHED:
+		_fight.close_tray()
+		_fight.show_state(state, _me(state))
+		return
+	var turn := int(state.turn)
+	var mine := turn == _me(state)
+	var rolling: bool = phase == Phase.ROLLING or (phase == Phase.TURN_START and snap.busy == "Rolling")
+	_fight.show_state(state, _me(state))
+	_fight.announce(mine)
+
+	if not (rolling or phase == Phase.CHOOSING or phase == Phase.RESOLVING):
+		reroll = KEEP
+		_fight.close_tray()
+		return
+
+	_fight.open_tray(state.players[turn].faces)
+	for i in 3:
+		var rerolling: bool = i == reroll and (phase == Phase.RESOLVING or snap.busy == "Resolving")
+		if rolling or rerolling:
+			_fight.tumble(i)
+		elif phase == Phase.CHOOSING:
+			_fight.land(i, int(state.rolled[i]))
+	var choosing: bool = mine and phase == Phase.CHOOSING and snap.busy == "" and not _fight.is_rolling()
+	_fight.allow_taps(choosing)
+	_fight.mark_reroll(reroll if mine else -1)
+
+
+## Một lượt vừa được chain tính xong.
+func _resolved(state: Dictionary) -> bool:
+	if shown.is_empty() or shown.id != state.id:
+		return false
+	var before := int(shown.phase)
+	if before < Phase.TURN_START or before == Phase.FINISHED:
+		return false
+	if state.turnCount > shown.turnCount:
+		return true
+	# Đòn kết liễu không tăng số lượt. Xử thua do hết giờ thì máu không đổi.
+	return int(state.phase) == Phase.FINISHED \
+		and (state.players[0].hp != shown.players[0].hp or state.players[1].hp != shown.players[1].hp)
+
+
+func _play(before: Dictionary, state: Dictionary) -> void:
+	animating = true
+	sheet = Sheet.NONE
+	_draw_sheet()
+	_show("turn", str(state.turnCount) + str(state.phase), _draw_chrome.bind(state))
+	_fight.announce(int(before.turn) == _me(state))
+	await _fight.play(before, state, _me(state))
+	reroll = KEEP
+	shown = {}
+	animating = false
+
+
+## Lượt của bot, bắt đầu trận và nhận thưởng không cần bấm.
+func _automate(elapsed: float) -> void:
+	var state = snap.match
+	if state == null or snap.busy != "" or _fight.is_rolling():
+		_idle = 0.0
+		return
+	var phase := int(state.phase)
+	_waiting = _waiting + elapsed if phase in [Phase.DEALING, Phase.ROLLING, Phase.RESOLVING] else 0.0
+
+	_idle += elapsed
+	if _idle < BOT_DELAY or snap.error != "" or int(state.seat) < 0:
+		return
+	var bot: bool = state.vsBot and int(state.turn) == 1
+	var action := ""
+	var args := []
+	match phase:
+		Phase.LOBBY:
+			if state.joined and state.delegated:
+				action = "start"
+		Phase.DRAFT:
+			if bot:
+				action = "pick"
+				args = [0, 0, 0]
+		Phase.TURN_START:
+			if bot:
+				action = "roll"
+		Phase.CHOOSING:
+			if bot:
+				action = "commit"
+				args = [KEEP]
+		Phase.FINISHED:
+			# Chỉ một bên tự trả thưởng. Phantom hỏi chữ ký nên để người chơi bấm.
+			var outcome := int(state.outcome)
+			var payer: bool = state.vsBot or outcome == int(state.seat) + 1 or outcome == 3 and int(state.seat) == 0
+			if payer and not state.settled and snap.wallet.kind == "browser":
+				action = "collect"
+	if action == "":
+		return
+
+	var key := "%s|%d|%d|%d|%s" % [state.id, phase, int(state.turnCount), int(state.picksMade), action]
+	if _tried.has(key):
+		return
+	_tried[key] = true
+	_idle = 0.0
+	_run(action, args)
+
+
+# ---------- mảnh dùng lại ----------
+
+func _monster(at: Vector2, scale: float) -> void:
+	var foe: Node2D = FOE.instantiate()
+	foe.position = at
+	foe.scale = Vector2.ONE * scale
+	_screen.add_child(foe)
+
+
+func _coin_line(parent: Node, text: String, y: float, size: int, color: Color) -> void:
+	var font: Font = theme.default_font
+	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, size).x
+	var coin := size * 1.0
+	var left := 360 - (width + coin + 14) / 2
+	DuelUi.picture(parent, load("res://assets/ui/icon-coin.png"), Rect2(left, y + 4, coin, coin),
+		TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
+	DuelUi.label(parent, text, Rect2(left + coin + 14, y, width + 10, size + 12), size, color,
+		HORIZONTAL_ALIGNMENT_LEFT)
+
+
+func _loader(parent: Node, at: Vector2, radius: float) -> void:
+	var loader := DuelLoader.new()
+	loader.radius = radius
+	loader.position = at
+	parent.add_child(loader)
+
+
+## Nút gửi lệnh: lúc chờ thì giữ nguyên màu và có ba chấm thay chữ.
+func _action(parent: Node, texture: Texture2D, rect: Rect2, text: String, size: int, action: Callable) -> void:
+	var busy: bool = snap.busy != ""
+	var node := DuelUi.button(parent, texture, rect, "" if busy else text, size, action, busy)
+	if not busy:
+		return
+	node.modulate = Color.WHITE
+	_loader(node, rect.size * Vector2(0.5, 0.52), rect.size.y * 0.07)
+
+
+# ---------- các màn ----------
+
+func _draw_home() -> void:
+	var chip := DuelUi.button(_screen, load("res://assets/ui/gold-bar.png"), Rect2(476, 26, 224, 92), "", 10,
+		func(): _open_sheet(Sheet.WALLET))
+	DuelUi.label(chip, "%.3f" % snap.wallet.sol, Rect2(80, 8, 132, 68), 36, DuelUi.CREAM)
+
+	_monster(Vector2(360, 760), 0.95)
+	DuelUi.label(_screen, "DICE DUEL", Rect2(0, 160, 720, 130), 124, DuelUi.GOLD)
+
+	for i in STAKES.size():
+		var amount: float = STAKES[i]
+		var on := is_equal_approx(amount, stake)
+		var rect := Rect2(66 + i * 204, 800, 180, 88)
+		var option := DuelUi.button(_screen, load("res://assets/ui/shop/frame-price.png"), rect, "", 10,
+			func(): stake = amount)
+		option.modulate = Color.WHITE if on else Color(0.5, 0.45, 0.45)
+		DuelUi.picture(option, load("res://assets/ui/icon-coin.png"), Rect2(24, 22, 42, 44),
+			TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
+		DuelUi.label(option, str(amount), Rect2(66, 8, 100, 68), 38, DuelUi.GOLD if on else DuelUi.DIM)
+
+	var main := load("res://assets/ui/button-roll.png")
+	if _poor(stake):
+		_action(_screen, main, Rect2(130, 920, 460, 164), "GET TEST SOL", 58, func(): _run("airdrop"))
+	else:
+		_action(_screen, main, Rect2(130, 920, 460, 164), "PLAY", 84, func(): _run("bot", [stake]))
+	DuelUi.button(_screen, load("res://assets/ui/shop/button-blue.png"), Rect2(170, 1110, 380, 112),
+		"CHALLENGE A FRIEND", 36, func(): _run("challenge", [stake]), snap.busy != "" or _poor(stake))
+
+
+func _draw_waiting() -> void:
+	var state: Dictionary = snap.match
+	_monster(Vector2(360, 860), 0.95)
+	DuelUi.label(_screen, "Waiting for\nyour rival", Rect2(0, 150, 720, 190), 72, DuelUi.CREAM)
+	_coin_line(_screen, "%.2f pot" % (state.stake * 2), 360, 48, DuelUi.GOLD)
+	DuelUi.button(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 920, 460, 164),
+		"LINK COPIED" if _copied else "COPY INVITE", 54, func():
+			_js("copy", snap.invite)
+			_copied = true)
+	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1120, 360, 80), func(): _run("cancel"))
+
+
+func _draw_invited() -> void:
+	var state: Dictionary = snap.match
+	_monster(Vector2(360, 850), 0.9)
+	DuelUi.label(_screen, "You are\nchallenged!", Rect2(0, 110, 720, 210), 84, DuelUi.GOLD)
+	_coin_line(_screen, "Stake %.2f" % state.stake, 340, 48, DuelUi.CREAM)
+	var green := load("res://assets/ui/shop/button-green.png")
+	if _poor(state.stake):
+		_action(_screen, green, Rect2(130, 920, 460, 164), "GET TEST SOL", 54, func(): _run("airdrop"))
+	else:
+		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _run("join"))
+	DuelUi.link(_screen, "No thanks", Rect2(180, 1120, 360, 80), func(): _run("leave"))
+
+
+func _draw_starting() -> void:
+	var state = snap.match
+	var amount: float = stake if state == null else state.stake
+	var rival := "THE BOT" if state == null or state.vsBot else "RIVAL"
+	_monster(Vector2(360, 470), 0.62)
+	DuelUi.label(_screen, rival, Rect2(0, 480, 720, 60), 46, DuelUi.BAD)
+	DuelUi.label(_screen, "YOU", Rect2(0, 850, 720, 60), 46, DuelUi.GOOD)
+
+	# Hai phần cược bay vào giữa rồi thành pot.
+	for from in [510.0, 885.0]:
+		_stake_coin(from, amount)
+	var pot := Control.new()
+	pot.position = Vector2(0, 640)
+	pot.modulate.a = 0.0
+	_screen.add_child(pot)
+	_coin_line(pot, "%.2f" % (amount * 2), 0, 110, DuelUi.GOLD)
+	pot.create_tween().tween_property(pot, "modulate:a", 1.0, 0.25).set_delay(0.55)
+
+	_status = DuelUi.label(_screen, "", Rect2(0, 1030, 720, 60), 40, DuelUi.CREAM)
+	_loader(_screen, Vector2(360, 1140), 11)
+	if _waiting > STUCK_SECONDS:
+		DuelUi.link(_screen, "Ask the dice again", Rect2(180, 1180, 360, 70), func(): _run("retry"))
+
+
+func _stake_coin(from: float, amount: float) -> void:
+	var coin := Control.new()
+	coin.position = Vector2(0, from + 30)
+	_screen.add_child(coin)
+	_coin_line(coin, "%.2f" % amount, 0, 44, DuelUi.CREAM)
+	var tween := coin.create_tween().set_parallel().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	tween.tween_property(coin, "position:y", 660.0, 0.45).set_delay(0.3)
+	tween.tween_property(coin, "modulate:a", 0.0, 0.2).set_delay(0.55)
+
+
+## Một dòng nói đang chờ gì. Cập nhật tại chỗ để đồng xu không bay lại.
+func _update_status() -> void:
+	if _screen_name != "starting" or not is_instance_valid(_status):
+		return
+	var approve: bool = snap.wallet.kind == "phantom" and snap.busy in ENTERING
+	if approve:
+		_status.text = "Approve in your wallet"
+		return
+	_status.text = "Placing stakes" if snap.busy in ENTERING else "Dealing faces"
+
+
+func _draw_draft() -> void:
+	var state: Dictionary = snap.match
+	var me := _me(state)
+	var mine := int(state.turn) == int(state.seat)
+	var open: bool = mine and snap.busy == ""
+
+	var veil := ColorRect.new()
+	veil.color = Color(0.05, 0.02, 0.03, 0.55)
+	veil.size = Vector2(720, 1280)
+	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_screen.add_child(veil)
+
+	var art := "player" if mine else "enemy"
+	DuelUi.picture(_screen, load("res://assets/ui/banner-%s.png" % art), Rect2(175, 30, 370, 104))
+	DuelUi.label(_screen, "YOUR PICK" if mine else "THEIR PICK", Rect2(175, 30, 370, 100), 48, DuelUi.CREAM)
+	_pips(state, me)
+
+	var cards := ["grey", "red", "grey", "grey", "green", "green", "red"]
+	for i in 6:
+		var id := int(state.pool[i])
+		var at := Vector2(58 + (i % 3) * 206, 196 + (i / 3) * 236)
+		if id == 0:
+			DuelUi.panel(_screen, Rect2(at + Vector2(8, 8), Vector2(176, 206)), DuelUi.box(Color(0, 0, 0, 0.35)))
+			continue
+		var card := DuelUi.button(_screen, load("res://assets/ui/reward-card-%s.png" % cards[id]),
+			Rect2(at, Vector2(192, 222)), "", 10, func(): picked = i)
+		card.disabled = not open
+		DuelUi.picture(card, Dice3D.face_icon(DuelUi.FACE_KEYS[id]), Rect2(32, 20, 128, 128),
+			TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
+		DuelUi.label(card, DuelUi.FACE_TITLES[id], Rect2(0, 156, 192, 44), 36, DuelUi.CREAM)
+		if i == picked:
+			DuelUi.panel(card, Rect2(-4, -4, 200, 230), DuelUi.box(Color.TRANSPARENT, DuelUi.GOLD, 6, 10)).mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	var armed: bool = open and picked >= 0 and int(state.pool[picked]) != 0
+	if armed:
+		var id := int(state.pool[picked])
+		DuelUi.label(_screen, DuelUi.FACE_HINTS[id], Rect2(0, 676, 720, 44), 34, DuelUi.GOLD)
+
+	for die in 3:
+		var y := 734 + die * 124
+		for slot in 6:
+			var rect := Rect2(30 + slot * 112, y, 100, 100)
+			DuelUi.face(_screen, int(state.players[me].faces[die][slot]), rect,
+				DuelUi.GOLD if armed else Color(0, 0, 0, 0.7), 4 if armed else 3)
+			if armed:
+				DuelUi.hit(_screen, rect, func():
+					_run("pick", [picked, die, slot])
+					picked = -1)
+
+	DuelUi.link(_screen, "See their dice", Rect2(200, 1140, 320, 80), func(): _open_sheet(Sheet.RIVAL_DICE))
+
+
+## Sáu chấm cho biết thứ tự chọn.
+func _pips(state: Dictionary, me: int) -> void:
+	for i in 6:
+		var seat := int(state.firstPicker) if SNAKE[i] == 0 else 1 - int(state.firstPicker)
+		var color := DuelUi.GOOD if seat == me else DuelUi.BAD
+		var now := i == int(state.picksMade)
+		if i < int(state.picksMade):
+			color = color.darkened(0.65)
+		var size := 30.0 if now else 20.0
+		DuelUi.panel(_screen, Rect2(235 + i * 50 - size / 2, 160 - size / 2, size, size),
+			DuelUi.box(color, Color.BLACK, 3, int(size / 2)))
+
+
+## Menu và pot, đứng yên suốt trận.
+func _draw_chrome(state: Dictionary) -> void:
+	DuelUi.button(_screen, load("res://assets/ui/button-menu.png"), Rect2(20, 14, 72, 72), "", 10,
+		func(): _open_sheet(Sheet.MENU))
+	DuelUi.picture(_screen, load("res://assets/ui/gold-bar.png"), Rect2(520, 12, 182, 76))
+	DuelUi.label(_screen, "%.2f" % (state.stake * 2), Rect2(585, 18, 108, 60), 34, DuelUi.GOLD)
+
+
+func _draw_fight() -> void:
+	var state: Dictionary = snap.match
+	var mine := int(state.turn) == int(state.seat)
+	var phase := int(state.phase)
+	var idle: bool = snap.busy == ""
+	_draw_chrome(state)
+
+	var main := load("res://assets/ui/button-roll.png")
+	if mine and phase == Phase.TURN_START and idle:
+		DuelUi.button(_screen, main, Rect2(166, 900, 388, 150), "ROLL", 76, func(): _run("roll"))
+	if mine and phase == Phase.CHOOSING and idle and not _fight.is_rolling():
+		var verb := "KEEP" if reroll == KEEP else "REROLL"
+		DuelUi.button(_screen, main, Rect2(176, 990, 368, 136), verb, 70, func(): _run("commit", [reroll]))
+		if reroll == KEEP:
+			DuelUi.label(_screen, "Tap a die to reroll it", Rect2(0, 658, 720, 44), 30, DuelUi.CREAM)
+
+	if int(state.seat) >= 0 and state.canClaim and not mine:
+		DuelUi.button(_screen, load("res://assets/ui/button-red.png"), Rect2(150, 900, 420, 130),
+			"CLAIM THE WIN", 46, func(): _run("claim"))
+	elif _waiting > STUCK_SECONDS:
+		DuelUi.link(_screen, "Ask the dice again", Rect2(180, 1000, 360, 60), func(): _run("retry"))
+
+
+func _draw_result() -> void:
+	var state: Dictionary = snap.match
+	var outcome := int(state.outcome)
+	var won := outcome == _me(state) + 1
+	var title := "DRAW" if outcome == 3 else ("VICTORY" if won else "DEFEAT")
+	var amount := "Stake returned"
+	if outcome != 3:
+		amount = "+%.2f" % state.stake if won else "-%.2f" % state.stake
+	# Kèo huỷ khi chưa ai nhận được chain ghi là ghế 0 thắng.
+	if not state.joined:
+		won = false
+		title = "CANCELLED"
+		amount = "Stake returned"
+
+	var veil := ColorRect.new()
+	veil.color = Color(0, 0, 0, 0.74)
+	veil.size = Vector2(720, 1280)
+	_screen.add_child(veil)
+	DuelUi.label(_screen, title, Rect2(0, 310, 720, 160), 136 if title != "CANCELLED" else 100,
+		DuelUi.GOLD if won else DuelUi.CREAM)
+	_coin_line(_screen, amount, 500, 72, DuelUi.GOOD if won else DuelUi.CREAM)
+
+	var busy: bool = snap.busy != ""
+	if not state.settled and not busy:
+		DuelUi.button(_screen, load("res://assets/ui/shop/button-green.png"), Rect2(150, 760, 420, 140),
+			"COLLECT", 60, func(): _run("collect"))
+	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 930, 460, 164),
+		"PLAY AGAIN", 60, func(): _run("leave"))
+	if state.settled and snap.payout != "" and snap.payout != "fake":
+		DuelUi.link(_screen, "View receipt", Rect2(180, 620, 360, 70), func():
+			_js("open", "https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
+
+
+# ---------- tấm trượt ----------
+
+func _open_sheet(which: Sheet) -> void:
+	sheet = which
+	inspected = 0
+	_draw_sheet()
+
+
+func _draw_sheet() -> void:
+	var state = snap.get("match")
+	if state == null and sheet != Sheet.WALLET:
+		sheet = Sheet.NONE
+	var key := "%d|%d|%s|%s" % [sheet, inspected, snap.wallet.sol, snap.busy]
+	var opened: bool = sheet != Sheet.NONE and _keys.get(_sheet, "").split("|")[0] != str(sheet)
+	if not _redraw(_sheet, key, _build_sheet):
+		return
+	if opened:
+		DuelUi.enter(_sheet)
+
+
+func _build_sheet() -> void:
+	if sheet == Sheet.NONE:
+		return
+	var veil := ColorRect.new()
+	veil.color = Color(0, 0, 0, 0.7)
+	veil.size = Vector2(720, 1280)
+	_sheet.add_child(veil)
+	# Bấm ra ngoài là đóng.
+	DuelUi.hit(_sheet, Rect2(0, 0, 720, 1280), func(): _open_sheet(Sheet.NONE))
+	var card := DuelUi.panel(_sheet, Rect2(20, 250, 680, 780), DuelUi.box(DuelUi.INK, Color(0.6, 0.45, 0.2), 5, 24))
+	DuelUi.link(card, "x", Rect2(590, 10, 80, 80), func(): _open_sheet(Sheet.NONE), 52)
+	match sheet:
+		Sheet.WALLET:
+			_build_wallet(card)
+		Sheet.MENU:
+			_build_menu(card)
+		_:
+			_build_dice(card)
+
+
+func _build_wallet(card: Control) -> void:
+	DuelUi.label(card, "Wallet", Rect2(0, 30, 680, 70), 56, DuelUi.GOLD)
+	DuelUi.label(card, "%.3f SOL" % snap.wallet.sol, Rect2(0, 140, 680, 90), 76, DuelUi.CREAM)
+	var address: String = snap.wallet.address
+	DuelUi.label(card, address.left(6) + "..." + address.right(6), Rect2(0, 232, 680, 40), 30, DuelUi.DIM)
+	DuelUi.label(card, "Devnet test money, no real value", Rect2(0, 280, 680, 40), 28, DuelUi.DIM)
+	_action(card, load("res://assets/ui/shop/button-green.png"), Rect2(140, 360, 400, 120),
+		"GET TEST SOL", 40, func(): _run("airdrop"))
+	DuelUi.button(card, load("res://assets/ui/shop/button-blue.png"), Rect2(140, 500, 400, 120),
+		"COPY ADDRESS", 40, func(): _js("copy", address))
+	if snap.wallet.kind == "browser":
+		DuelUi.link(card, "Use Phantom instead", Rect2(140, 660, 400, 70), func(): _run("phantom"))
+
+
+func _build_menu(card: Control) -> void:
+	DuelUi.label(card, "How it works", Rect2(0, 30, 680, 70), 52, DuelUi.GOLD)
+	for id in range(1, 7):
+		var y := 124 + (id - 1) * 82
+		DuelUi.face(card, id, Rect2(50, y, 68, 68))
+		DuelUi.label(card, DuelUi.FACE_HINTS[id], Rect2(140, y, 520, 68), 34, DuelUi.CREAM, HORIZONTAL_ALIGNMENT_LEFT)
+	DuelUi.label(card, "Three of a kind hits 2.5x", Rect2(0, 620, 680, 50), 34, DuelUi.GOLD)
+	DuelUi.link(card, "Leave match (stake stays in the pot)", Rect2(60, 690, 560, 70), func():
+		sheet = Sheet.NONE
+		_run("leave"), 28)
+
+
+func _build_dice(card: Control) -> void:
+	var state = snap.match
+	var mine := sheet == Sheet.MY_DICE
+	var seat := _me(state) if mine else 1 - _me(state)
+	DuelUi.label(card, "Your dice" if mine else "Their dice", Rect2(0, 30, 680, 70), 56, DuelUi.GOLD)
+	for die in 3:
+		for slot in 6:
+			var id := int(state.players[seat].faces[die][slot])
+			var rect := Rect2(28 + slot * 106, 150 + die * 150, 96, 96)
+			DuelUi.face(card, id, rect, DuelUi.GOLD if inspected == id and id > 0 else Color(0, 0, 0, 0.7))
+			DuelUi.hit(card, rect, func(): inspected = id)
+	DuelUi.label(card, DuelUi.FACE_HINTS[inspected] if inspected > 0 else "Tap a face", Rect2(0, 640, 680, 60), 36,
+		DuelUi.CREAM if inspected > 0 else DuelUi.DIM)
+
+
+# ---------- báo lỗi ----------
+
+func _draw_toast() -> void:
+	_redraw(_toast, snap.error, func():
+		if snap.error == "":
+			return
+		var bar := DuelUi.panel(_toast, Rect2(20, 1180, 680, 84), DuelUi.box(DuelUi.INK, DuelUi.BAD, 4))
+		var text := DuelUi.label(bar, snap.error, Rect2(20, 0, 500, 84), 24, DuelUi.CREAM, HORIZONTAL_ALIGNMENT_LEFT)
+		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		DuelUi.link(bar, "RETRY", Rect2(540, 6, 130, 72), func():
+			_tried = {}
+			_run("refresh"), 34))

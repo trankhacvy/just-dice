@@ -1,0 +1,159 @@
+// The on-chain program as seen from a client: addresses, instructions, account layout.
+import { PublicKey, SystemProgram, TransactionInstruction } from "@solana/web3.js";
+import { Buffer } from "buffer";
+
+export const PROGRAM = new PublicKey("Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY");
+export const BASE_RPC = "https://rpc.magicblock.app/devnet";
+export const ER_RPC = "https://devnet-as.magicblock.app";
+export const DELEGATION = new PublicKey("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
+
+const VALIDATOR = new PublicKey("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
+const ER_QUEUE = new PublicKey("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
+const VRF = new PublicKey("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
+const MAGIC = new PublicKey("Magic11111111111111111111111111111111111111");
+const MAGIC_CONTEXT = new PublicKey("MagicContext1111111111111111111111111111111");
+const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111");
+
+export const Ix = Object.freeze({
+  CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
+  COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11,
+});
+export const Phase = Object.freeze({
+  LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
+});
+export const WAITING = [Phase.DEALING, Phase.ROLLING, Phase.RESOLVING];
+export const KEEP = 255;
+/** Seconds past the deadline before a match the oracle abandoned can be voided. */
+export const STALL_SECONDS = 300;
+
+const DICE = 3;
+const SLOTS = 6;
+const POOL = 6;
+const PLAYER_AT = [58, 144];
+const MATCH_LEN = 230;
+
+export const find = (seeds, owner = PROGRAM) => PublicKey.findProgramAddressSync(seeds, owner)[0];
+
+export function u64(value) {
+  const bytes = Buffer.alloc(8);
+  bytes.writeBigUInt64LE(BigInt(value));
+  return bytes;
+}
+
+export const matchAddress = (creator, matchId) =>
+  find([Buffer.from("match"), creator.toBuffer(), u64(matchId)]);
+export const vaultAddress = (match) => find([Buffer.from("vault"), match.toBuffer()]);
+export const HOUSE = find([Buffer.from("house")]);
+
+const meta = (pubkey, isWritable = false, isSigner = false) => ({ pubkey, isWritable, isSigner });
+
+function build(ix, keys, ...data) {
+  return new TransactionInstruction({
+    programId: PROGRAM,
+    keys,
+    data: Buffer.concat([u64(ix), ...data.map((part) => Buffer.from(part))]),
+  });
+}
+
+export const create = (wallet, match, matchId, stake, session, vsBot) =>
+  build(Ix.CREATE, [
+    meta(wallet, true, true), meta(match, true), meta(vaultAddress(match), true),
+    meta(HOUSE, true), meta(SystemProgram.programId),
+  ], u64(matchId), u64(stake), session.toBuffer(), [vsBot ? 1 : 0]);
+
+export const join = (wallet, match, session) =>
+  build(Ix.JOIN, [
+    meta(wallet, true, true), meta(match, true), meta(vaultAddress(match), true),
+    meta(SystemProgram.programId),
+  ], session.toBuffer());
+
+export function delegate(wallet, match) {
+  const bytes = match.toBuffer();
+  return build(Ix.DELEGATE, [
+    meta(wallet, true, true), meta(match, true), meta(PROGRAM),
+    meta(find([Buffer.from("buffer"), bytes]), true),
+    meta(find([Buffer.from("delegation"), bytes], DELEGATION), true),
+    meta(find([Buffer.from("delegation-metadata"), bytes], DELEGATION), true),
+    meta(SystemProgram.programId), meta(DELEGATION), meta(VALIDATOR),
+  ]);
+}
+
+/** A move without randomness, signed by the session key. */
+export const move = (ix, session, match, data = []) =>
+  build(ix, [meta(session, false, true), meta(match, true)], data);
+
+/** A move that asks VRF. */
+export const draw = (ix, session, match, data = []) =>
+  build(ix, [
+    meta(session, true, true), meta(match, true), meta(ER_QUEUE, true),
+    meta(find([Buffer.from("identity")])), meta(VRF), meta(SLOT_HASHES),
+    meta(SystemProgram.programId),
+  ], data);
+
+export const claimTimeout = (match) => build(Ix.CLAIM_TIMEOUT, [meta(match, true)]);
+
+export const close = (session, match) =>
+  build(Ix.CLOSE, [
+    meta(session, true, true), meta(match, true), meta(MAGIC_CONTEXT, true), meta(MAGIC),
+  ]);
+
+const payees = (state) => {
+  const a = state.players[0].wallet;
+  if (state.vsBot) return [a, HOUSE];
+  const b = state.players[1].wallet;
+  return [a, b.equals(PublicKey.default) ? a : b];
+};
+
+export const settle = (match, state) => {
+  const [a, b] = payees(state);
+  return build(Ix.SETTLE, [
+    meta(match, true), meta(vaultAddress(match), true), meta(a, true), meta(b, true),
+    meta(SystemProgram.programId),
+  ]);
+};
+
+export const cancel = (wallet, match, state) => {
+  const [a, b] = payees(state);
+  return build(Ix.CANCEL, [
+    meta(wallet, false, true), meta(match, true), meta(vaultAddress(match), true),
+    meta(a, true), meta(b, true), meta(SystemProgram.programId),
+  ]);
+};
+
+function decodePlayer(data, at) {
+  const faces = [];
+  for (let die = 0; die < DICE; die++) {
+    const start = at + 68 + die * SLOTS;
+    faces.push([...data.subarray(start, start + SLOTS)]);
+  }
+  return {
+    wallet: new PublicKey(data.subarray(at, at + 32)),
+    hp: data[at + 64],
+    shield: data[at + 65],
+    poison: data[at + 66],
+    poisonTurns: data[at + 67],
+    faces,
+  };
+}
+
+export function decode(data) {
+  if (data.length !== MATCH_LEN) throw new Error("not a match account");
+  const steps = [];
+  for (let i = 0; i < data[26]; i++) steps.push([data[16 + i * 2], data[17 + i * 2]]);
+  return {
+    phase: data[0],
+    outcome: data[1],
+    turn: data[2],
+    turnCount: data[3],
+    firstPicker: data[4],
+    picksMade: data[5],
+    pool: [...data.subarray(6, 6 + POOL)],
+    rolled: [...data.subarray(12, 12 + DICE)],
+    steps,
+    vsBot: data[27] !== 0,
+    settled: data[28] !== 0,
+    stake: Number(data.readBigUInt64LE(38)),
+    deadline: Number(data.readBigUInt64LE(46)),
+    players: PLAYER_AT.map((at) => decodePlayer(data, at)),
+  };
+}

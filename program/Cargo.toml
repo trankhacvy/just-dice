@@ -1,0 +1,26 @@
+[package]
+name = "dice-duel"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[features]
+logging = []
+
+[dependencies]
+pinocchio = { version = "0.10", features = ["cpi", "copy"] }
+pinocchio-log = "0.5"
+pinocchio-system = "0.5"
+ephemeral-rollups-pinocchio = "=0.16.2"
+wheels = "=0.1.0-alpha.4"
+bytemuck = { version = "1", default-features = false }
+dice-duel-rules = { path = "rules" }
+
+[workspace]
+members = ["rules"]
+exclude = ["tests-svm"]
+
+[lints.rust]
+unexpected_cfgs = { level = "allow" }

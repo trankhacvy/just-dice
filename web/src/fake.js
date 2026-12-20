@@ -1,0 +1,264 @@
+// Chain giả để thử giao diện: cùng giao diện với Client, luật chép từ program/rules.
+// ?fake bật; thêm &hp=20 cho trận ngắn, &broke cho ví rỗng, &invite cho màn được mời.
+import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { KEEP, Phase } from "./protocol.js";
+
+const Face = { BLANK: 0, SWORD: 1, MAGIC: 2, SHIELD: 3, HEAL: 4, POISON: 5, BOMB: 6 };
+const POWER = [0, 6, 4, 5, 8, 3, 0];
+const SNAKE = [0, 1, 1, 0, 0, 1];
+const WANTED = [1, 2, 5, 4, 3, 6];
+const MAX_HP = 60;
+const MAX_TURNS = 30;
+const TURN_SECONDS = 60;
+const TX_MS = 1500;
+const VRF_MS = 300;
+const RIVAL_MS = 1100;
+const JOIN_MS = 4000;
+const AIRDROP = 0.5 * LAMPORTS_PER_SOL;
+
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
+const random = (bound) => Math.floor(Math.random() * bound);
+const anyone = () => Keypair.generate().publicKey;
+
+export class FakeClient {
+  constructor(params) {
+    this.wallet = { kind: "browser", publicKey: anyone() };
+    this.maxHp = Number(params.get("hp") ?? MAX_HP);
+    this.lamports = params.has("broke") ? 0 : AIRDROP;
+    this.invited = params.has("invite");
+    this.forget();
+  }
+
+  forget() {
+    this.match = null;
+    this.state = null;
+    this.delegated = false;
+    this.vrfMs = 0;
+    this.payout = "";
+    this.changed = Date.now();
+  }
+
+  get seat() {
+    if (!this.state) return -1;
+    return this.state.players.findIndex((player) => player.wallet.equals(this.wallet.publicKey));
+  }
+
+  async balance() {
+    return this.lamports;
+  }
+
+  async airdrop() {
+    await pause(TX_MS);
+    this.lamports += AIRDROP;
+  }
+
+  player(wallet) {
+    const die = () => [1, 1, 3, 3, 0, 0];
+    return { wallet, hp: this.maxHp, shield: 0, poison: 0, poisonTurns: 0, faces: [die(), die(), die()] };
+  }
+
+  fresh(creator, joiner, stake, vsBot) {
+    this.match = anyone();
+    this.delegated = vsBot;
+    this.state = {
+      phase: Phase.LOBBY, outcome: 0, turn: 0, turnCount: 0, firstPicker: 0, picksMade: 0,
+      pool: [0, 0, 0, 0, 0, 0], rolled: [0, 1, 2], steps: [], vsBot, settled: false, stake,
+      deadline: Math.floor(Date.now() / 1000) + TURN_SECONDS,
+      players: [this.player(creator), this.player(joiner)],
+    };
+    this.changed = Date.now();
+  }
+
+  async open() {
+    if (!this.invited) return null;
+    this.fresh(anyone(), PublicKey.default, 0.05 * LAMPORTS_PER_SOL, false);
+    return this.state;
+  }
+
+  async create(stake, vsBot) {
+    await pause(TX_MS);
+    this.lamports -= stake;
+    this.fresh(this.wallet.publicKey, PublicKey.default, stake, vsBot);
+  }
+
+  async join() {
+    await pause(TX_MS);
+    this.lamports -= this.state.stake;
+    this.state.players[1].wallet = this.wallet.publicKey;
+    this.delegated = true;
+    this.changed = Date.now();
+  }
+
+  async cancel() {
+    await pause(TX_MS);
+    this.lamports += this.state.stake;
+    Object.assign(this.state, { phase: Phase.FINISHED, outcome: 1, settled: true });
+  }
+
+  /** Đối thủ giả trong trận mời bạn: tự nhận kèo và tự đánh. */
+  async refresh() {
+    const state = this.state;
+    if (!state) return null;
+    const waited = Date.now() - this.changed;
+    const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
+
+    if (!joined && this.seat === 0 && waited > JOIN_MS) {
+      state.players[1].wallet = anyone();
+      this.delegated = true;
+      this.changed = Date.now();
+      return state;
+    }
+    const rival = 1 - Math.max(this.seat, 0);
+    if (state.vsBot || !joined || waited < RIVAL_MS) return state;
+    if (state.phase === Phase.LOBBY && this.seat === 1) await this.start();
+    else if (state.turn !== rival) return state;
+    else if (state.phase === Phase.DRAFT) await this.pick();
+    else if (state.phase === Phase.TURN_START) await this.roll();
+    else if (state.phase === Phase.CHOOSING) await this.commit(KEEP);
+    return state;
+  }
+
+  async set(phase, ms = VRF_MS) {
+    this.state.phase = phase;
+    await pause(ms);
+    this.changed = Date.now();
+    this.state.deadline = Math.floor(Date.now() / 1000) + TURN_SECONDS;
+  }
+
+  async start() {
+    const state = this.state;
+    if (state.phase !== Phase.LOBBY) return;
+    await this.set(Phase.DEALING);
+    state.firstPicker = random(2);
+    state.pool = Array.from({ length: 6 }, () => 1 + random(6));
+    state.turn = state.firstPicker;
+    state.phase = Phase.DRAFT;
+    this.vrfMs = VRF_MS;
+  }
+
+  async pick(index, die, slot) {
+    const state = this.state;
+    await pause(VRF_MS);
+    // Lượt của máy thì tự chọn, như program làm với bot.
+    if (state.turn !== this.seat) {
+      index = WANTED.map((face) => state.pool.indexOf(face)).find((found) => found >= 0);
+      die = state.picksMade % 3;
+      slot = state.players[state.turn].faces[die].indexOf(Face.BLANK);
+    }
+    state.players[state.turn].faces[die][slot] = state.pool[index];
+    state.pool[index] = Face.BLANK;
+    state.picksMade += 1;
+    this.changed = Date.now();
+
+    if (state.picksMade < 6) {
+      state.turn = SNAKE[state.picksMade] ? 1 - state.firstPicker : state.firstPicker;
+      return;
+    }
+    Object.assign(state, { turn: 1 - state.firstPicker, turnCount: 1, phase: Phase.TURN_START });
+  }
+
+  async roll() {
+    await this.set(Phase.ROLLING);
+    this.state.rolled = [random(6), random(6), random(6)];
+    this.state.steps = [];
+    this.state.phase = Phase.CHOOSING;
+    this.vrfMs = VRF_MS;
+  }
+
+  async commit(die) {
+    await this.set(Phase.RESOLVING);
+    if (die !== KEEP) this.state.rolled[die] = random(6);
+    this.resolve();
+    this.changed = Date.now();
+  }
+
+  apply(face, amount) {
+    const actor = this.state.players[this.state.turn];
+    const target = this.state.players[1 - this.state.turn];
+    if (this.state.players.some((player) => player.hp === 0)) return;
+
+    if (face === Face.SWORD) {
+      const blocked = Math.min(amount, target.shield);
+      target.shield -= blocked;
+      target.hp = Math.max(0, target.hp - amount + blocked);
+    }
+    if (face === Face.MAGIC) target.hp = Math.max(0, target.hp - amount);
+    if (face === Face.SHIELD) actor.shield = Math.min(60, actor.shield + amount);
+    if (face === Face.HEAL) actor.hp = Math.min(this.maxHp, actor.hp + amount);
+    if (face === Face.POISON) {
+      target.poison = Math.min(12, target.poison + amount);
+      target.poisonTurns = 4;
+    }
+  }
+
+  resolve() {
+    const state = this.state;
+    const actor = state.players[state.turn];
+    const faceOf = (die) => actor.faces[die][state.rolled[die]];
+    const record = (die) => state.steps.push([die, state.rolled[die]]);
+    const first = faceOf(0);
+    state.steps = [];
+
+    if (POWER[first] > 0 && faceOf(1) === first && faceOf(2) === first) {
+      [0, 1, 2].forEach(record);
+      this.apply(first, Math.floor((POWER[first] * 3 * 5) / 2));
+    } else {
+      const flipped = [false, false, false];
+      for (let die = 0; die < 3; die++) {
+        const face = faceOf(die);
+        record(die);
+        if (face !== Face.BOMB) {
+          this.apply(face, POWER[face]);
+          continue;
+        }
+        if (flipped[die]) continue;
+        for (const other of [die - 1, die + 1].filter((next) => next >= 0 && next < 3)) {
+          state.rolled[other] = random(6);
+          flipped[other] = true;
+          if (other < die) {
+            record(other);
+            this.apply(faceOf(other), POWER[faceOf(other)]);
+          }
+        }
+      }
+    }
+    this.endTurn();
+  }
+
+  endTurn() {
+    const state = this.state;
+    const finish = (outcome) => Object.assign(state, { phase: Phase.FINISHED, outcome });
+    if (state.players[1 - state.turn].hp === 0) return finish(state.turn + 1);
+
+    if (state.turnCount >= MAX_TURNS) {
+      const [a, b] = state.players.map((player) => player.hp);
+      return finish(a > b ? 1 : a < b ? 2 : 3);
+    }
+    state.turn = 1 - state.turn;
+    state.turnCount += 1;
+    const next = state.players[state.turn];
+    if (next.poisonTurns > 0) {
+      next.hp = Math.max(0, next.hp - next.poison);
+      next.poisonTurns -= 1;
+      if (next.poisonTurns === 0) next.poison = 0;
+    }
+    if (next.hp === 0) return finish(2 - state.turn);
+    state.phase = Phase.TURN_START;
+  }
+
+  async retry() {}
+
+  async claim() {
+    Object.assign(this.state, { phase: Phase.FINISHED, outcome: this.seat + 1 });
+  }
+
+  async collect() {
+    await pause(TX_MS);
+    const state = this.state;
+    if (state.settled) return;
+    if (state.outcome === this.seat + 1) this.lamports += state.stake * 2;
+    if (state.outcome === 3) this.lamports += state.stake;
+    state.settled = true;
+    this.payout = "fake";
+  }
+}

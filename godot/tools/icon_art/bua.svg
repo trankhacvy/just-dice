@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 384" width="384" height="384">
+<defs>
+  <clipPath id="head"><path d="M84 92 L104 80 L280 80 L300 92 L300 176 L280 188 L104 188 L84 176 Z"/></clipPath>
+  <clipPath id="stick"><path d="M174 186 L210 186 L214 340 L170 340 Z"/></clipPath>
+</defs>
+<g transform="rotate(-38 192 200) translate(0 6)">
+  <!-- handle -->
+  <path d="M174 186 L210 186 L214 340 L170 340 Z" fill="#8B5A2B"/>
+  <g>
+    <path d="M196 186 L214 186 L218 344 L198 344 Z" fill="#5C3618"/>
+    <path d="M178 196 L184 196 L182 330 L176 330 Z" fill="#C48D55"/>
+    <g stroke="#2A1608" stroke-width="2.2" stroke-linecap="round" opacity=".55">
+      <path d="M200 200 L206 214 M201 222 L207 236 M200 244 L206 258 M201 266 L207 280"/>
+      <path d="M188 210 C186 230 190 250 187 270" fill="none"/>
+    </g>
+    <!-- grip wrap -->
+    <path d="M168 282 L216 282 L218 340 L166 340 Z" fill="#3B2A22"/>
+    <g stroke="#8A6E5E" stroke-width="7" stroke-linecap="round">
+      <path d="M170 292 L214 286 M170 306 L214 300 M170 320 L214 314 M170 334 L214 328"/>
+    </g>
+    <g stroke="#140C08" stroke-width="3.5" stroke-linecap="round">
+      <path d="M170 297 L214 291 M170 311 L214 305 M170 325 L214 319"/>
+    </g>
+  </g>
+  <path d="M174 186 L210 186 L214 340 L170 340 Z" fill="none" stroke="#141414" stroke-width="7" stroke-linejoin="round"/>
+  <!-- pommel -->
+  <path d="M164 338 L220 338 L224 356 L160 356 Z" fill="#5E646B" stroke="#141414" stroke-width="7" stroke-linejoin="round"/>
+  <path d="M168 343 L196 343" stroke="#B8C0C8" stroke-width="4" stroke-linecap="round"/>
+  <!-- collar where the handle enters the head -->
+  <path d="M162 180 L222 180 L218 204 L166 204 Z" fill="#4A4F56" stroke="#141414" stroke-width="7" stroke-linejoin="round"/>
+  <!-- head -->
+  <path d="M84 92 L104 80 L280 80 L300 92 L300 176 L280 188 L104 188 L84 176 Z" fill="#737A82"/>
+  <g>
+    <!-- lower shadow -->
+    <path d="M84 146 L300 140 L300 176 L280 188 L104 188 L84 176 Z" fill="#41464D"/>
+    <!-- striking faces -->
+    <path d="M84 92 L104 80 L112 80 L112 188 L104 188 L84 176 Z" fill="#5A6068"/>
+    <path d="M272 80 L280 80 L300 92 L300 176 L280 188 L272 188 Z" fill="#4C5259"/>
+    <path d="M84 146 L112 144 L112 188 L104 188 L84 176 Z" fill="#33373D"/>
+    <path d="M272 142 L300 140 L300 176 L280 188 L272 188 Z" fill="#2C3035"/>
+    <!-- top highlight band -->
+    <path d="M120 92 L262 92 L258 104 L124 106 Z" fill="#C4CBD2"/>
+    <path d="M90 96 L104 88 L104 128 L90 134 Z" fill="#9AA2AA"/>
+    <!-- hatching in the shadow -->
+    <g stroke="#111" stroke-width="3" stroke-linecap="round" opacity=".8">
+      <path d="M122 154 L132 178 M136 154 L146 178 M150 153 L160 177 M164 153 L174 177 M222 152 L232 176 M236 152 L246 176 M250 151 L260 175"/>
+      <path d="M86 156 L100 182 M282 152 L296 178"/>
+    </g>
+    <!-- dents and scratches -->
+    <g stroke="#2A2E33" stroke-width="2.5" stroke-linecap="round" fill="none">
+      <path d="M140 120 L156 114 M200 128 C210 124 218 126 226 122 M236 112 L244 118"/>
+    </g>
+    <path d="M206 162 L224 158 L220 166 Z" fill="#2A2E33"/>
+    
+    <path d="M216 157 L219 155" stroke="#9AA2AA" stroke-width="2" stroke-linecap="round"/>
+  </g>
+  <!-- face edge lines -->
+  <path d="M112 82 L112 186 M272 82 L272 186" stroke="#141414" stroke-width="4" stroke-linecap="round"/>
+  <path d="M84 92 L104 80 L280 80 L300 92 L300 176 L280 188 L104 188 L84 176 Z" fill="none" stroke="#141414" stroke-width="8" stroke-linejoin="round"/>
+</g>
+</svg>

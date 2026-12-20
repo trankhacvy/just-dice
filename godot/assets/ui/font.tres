@@ -1,0 +1,11 @@
+[gd_resource type="FontVariation" format=3 uid="uid://c74igia1n326c"]
+
+[ext_resource type="FontFile" uid="uid://j23f8hn05m6e" path="res://assets/ui/GermaniaOne-VH.ttf" id="1_germ"]
+
+[sub_resource type="SystemFont" id="2_sys"]
+font_names = PackedStringArray("Segoe UI Black", "Arial Black", "Sans-Serif")
+font_weight = 900
+
+[resource]
+fallbacks = Array[Font]([SubResource("2_sys")])
+base_font = ExtResource("1_germ")
