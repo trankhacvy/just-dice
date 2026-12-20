@@ -18,6 +18,9 @@ const BOT_ROLL_MS = 4000;
 const PAYOUT_MS = 1500;
 const JOIN_MS = 4000;
 const AIRDROP = 0.5 * LAMPORTS_PER_SOL;
+const POCKET = 2 * LAMPORTS_PER_SOL;
+// Thời gian người chơi bấm đồng ý trong Phantom.
+const APPROVE_MS = 2200;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const random = (bound) => Math.floor(Math.random() * bound);
@@ -25,11 +28,19 @@ const anyone = () => Keypair.generate().publicKey;
 
 export class FakeClient {
   constructor(params) {
-    this.wallet = { kind: "browser", publicKey: anyone() };
+    this.broke = params.has("broke");
     this.maxHp = Number(params.get("hp") ?? MAX_HP);
-    this.lamports = params.has("broke") ? 0 : AIRDROP;
     this.invited = params.has("invite");
+    this.pockets = new Map();
+    this.purses = new Map();
+    this.useOwner({ publicKey: anyone() });
     this.forget();
+  }
+
+  /** Mỗi chủ có ví game và ví riêng. Ở chain giả ví game chính là khoá của chủ. */
+  useOwner(owner) {
+    this.owner = owner;
+    this.purse = owner.publicKey;
   }
 
   forget() {
@@ -43,16 +54,47 @@ export class FakeClient {
 
   get seat() {
     if (!this.state) return -1;
-    return this.state.players.findIndex((player) => player.wallet.equals(this.wallet.publicKey));
+    return this.state.players.findIndex((player) => player.wallet.equals(this.purse));
+  }
+
+  get key() {
+    return this.purse.toBase58();
+  }
+
+  get lamports() {
+    return this.purses.get(this.key)?.lamports ?? 0;
+  }
+
+  set lamports(value) {
+    this.purses.set(this.key, { lamports: value });
   }
 
   async balance() {
     return this.lamports;
   }
 
-  async airdrop() {
-    await pause(TX_MS);
-    this.lamports += AIRDROP;
+  async pocket() {
+    return this.pockets.get(this.key) ?? POCKET;
+  }
+
+  async ready() {
+    return this.purses.has(this.key);
+  }
+
+  async fund(lamports, bank) {
+    await pause(bank ? TX_MS : APPROVE_MS);
+    const held = await this.pocket();
+    if (!bank && lamports > held) throw new Error("Not enough SOL in Phantom");
+    if (!bank) this.pockets.set(this.key, held - lamports);
+    this.lamports += this.broke ? 0 : lamports;
+  }
+
+  async airdrop() {}
+
+  async cashOut() {
+    await pause(APPROVE_MS);
+    this.pockets.set(this.key, (await this.pocket()) + this.lamports);
+    this.lamports = 0;
   }
 
   player(wallet) {
@@ -81,13 +123,13 @@ export class FakeClient {
   async create(stake, vsBot) {
     await pause(TX_MS);
     this.lamports -= stake;
-    this.fresh(this.wallet.publicKey, PublicKey.default, stake, vsBot);
+    this.fresh(this.purse, PublicKey.default, stake, vsBot);
   }
 
   async join() {
     await pause(TX_MS);
     this.lamports -= this.state.stake;
-    this.state.players[1].wallet = this.wallet.publicKey;
+    this.state.players[1].wallet = this.purse;
     this.delegated = true;
     this.changed = Date.now();
   }

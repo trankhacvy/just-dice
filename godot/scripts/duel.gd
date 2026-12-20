@@ -1,6 +1,6 @@
 extends Control
 ## Điều khiển Dice Duel: đọc trạng thái, chọn màn, tự đi lượt của bot.
-## Ví và chain nằm trong web/src (window.duel). Thêm ?fake vào địa chỉ để chơi với chain giả.
+## Tài khoản và chain nằm trong web/src (window.duel). Thêm ?fake vào địa chỉ để chơi với chain giả.
 
 enum Phase { LOBBY, DEALING, DRAFT, TURN_START, ROLLING, CHOOSING, RESOLVING, FINISHED }
 enum Sheet { NONE, WALLET, MENU, MY_DICE, RIVAL_DICE }
@@ -12,7 +12,6 @@ const BOT_DELAY := 0.9
 const ENTERING := ["Staking", "Joining"]
 const STUCK_SECONDS := 15.0
 const STAKES := [0.02, 0.05, 0.1]
-const MIN_WALLET_SOL := 0.02
 ## Thứ tự draft: A B B A A B, tính từ người chọn trước.
 const SNAKE := [0, 1, 1, 0, 0, 1]
 const FOE := preload("res://scenes/foe_doi.tscn")
@@ -124,8 +123,12 @@ func _me(state: Dictionary) -> int:
 	return maxi(int(state.seat), 0)
 
 
+func _guest() -> bool:
+	return snap.account.mode == ""
+
+
 func _poor(amount: float) -> bool:
-	return float(snap.wallet.sol) < amount + MIN_WALLET_SOL
+	return not snap.account.ready or float(snap.wallet.sol) < amount - 0.0001
 
 
 # ---------- chọn màn ----------
@@ -266,10 +269,10 @@ func _automate(elapsed: float) -> void:
 			if state.joined and state.delegated:
 				action = "start"
 		Phase.FINISHED:
-			# Chỉ một bên tự trả thưởng. Phantom hỏi chữ ký nên để người chơi bấm.
+			# Crank trễ thì một bên tự nhận thưởng.
 			var outcome := int(state.outcome)
 			var payer: bool = state.vsBot or outcome == int(state.seat) + 1 or outcome == 3 and int(state.seat) == 0
-			if payer and state.payoutLate and snap.wallet.kind == "browser":
+			if payer and state.payoutLate:
 				action = "collect"
 	if action == "":
 		return
@@ -324,7 +327,8 @@ func _action(parent: Node, texture: Texture2D, rect: Rect2, text: String, size: 
 func _draw_home() -> void:
 	var chip := DuelUi.button(_screen, load("res://assets/ui/gold-bar.png"), Rect2(476, 26, 224, 92), "", 10,
 		func(): _open_sheet(Sheet.WALLET))
-	DuelUi.label(chip, "%.3f" % snap.wallet.sol, Rect2(80, 8, 132, 68), 36, DuelUi.CREAM)
+	DuelUi.label(chip, "LOG IN" if _guest() else "%.3f" % snap.wallet.sol, Rect2(80, 8, 132, 68), 36, DuelUi.CREAM)
+	DuelAccount.badge(_screen, Vector2(24, 50))
 
 	_monster(Vector2(360, 760), 0.95)
 	DuelUi.label(_screen, "DICE DUEL", Rect2(0, 160, 720, 130), 124, DuelUi.GOLD)
@@ -341,12 +345,20 @@ func _draw_home() -> void:
 		DuelUi.label(option, str(amount), Rect2(66, 8, 100, 68), 38, DuelUi.GOLD if on else DuelUi.DIM)
 
 	var main := load("res://assets/ui/button-roll.png")
-	if _poor(stake):
-		_action(_screen, main, Rect2(130, 920, 460, 164), "GET TEST SOL", 58, func(): _run("airdrop"))
+	var short := _guest() or _poor(stake)
+	if short:
+		var text := "PLAY" if _guest() else "ADD COINS"
+		_action(_screen, main, Rect2(130, 920, 460, 164), text, 84 if _guest() else 66,
+			func(): _open_sheet(Sheet.WALLET))
 	else:
 		_action(_screen, main, Rect2(130, 920, 460, 164), "PLAY", 84, func(): _run("bot", [stake]))
+	var challenge := func():
+		if short:
+			_open_sheet(Sheet.WALLET)
+			return
+		_run("challenge", [stake])
 	DuelUi.button(_screen, load("res://assets/ui/shop/button-blue.png"), Rect2(170, 1110, 380, 112),
-		"CHALLENGE A FRIEND", 36, func(): _run("challenge", [stake]), snap.busy != "" or _poor(stake))
+		"CHALLENGE A FRIEND", 36, challenge, snap.busy != "")
 
 
 func _draw_waiting() -> void:
@@ -368,7 +380,7 @@ func _draw_invited() -> void:
 	_coin_line(_screen, "Stake %.2f" % state.stake, 340, 48, DuelUi.CREAM)
 	var green := load("res://assets/ui/shop/button-green.png")
 	if _poor(state.stake):
-		_action(_screen, green, Rect2(130, 920, 460, 164), "GET TEST SOL", 54, func(): _run("airdrop"))
+		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _open_sheet(Sheet.WALLET))
 	else:
 		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _run("join"))
 	DuelUi.link(_screen, "No thanks", Rect2(180, 1120, 360, 80), func(): _run("leave"))
@@ -412,10 +424,6 @@ func _stake_coin(from: float, amount: float) -> void:
 ## Một dòng nói đang chờ gì. Cập nhật tại chỗ để đồng xu không bay lại.
 func _update_status() -> void:
 	if _screen_name != "starting" or not is_instance_valid(_status):
-		return
-	var approve: bool = snap.wallet.kind == "phantom" and snap.busy in ENTERING
-	if approve:
-		_status.text = "Approve in your wallet"
 		return
 	_status.text = "Placing stakes" if snap.busy in ENTERING else "Dealing faces"
 
@@ -555,6 +563,7 @@ func _draw_result() -> void:
 
 func _open_sheet(which: Sheet) -> void:
 	sheet = which
+	DuelAccount.view = DuelAccount.View.MAIN
 	inspected = 0
 	_draw_sheet()
 
@@ -563,7 +572,8 @@ func _draw_sheet() -> void:
 	var state = snap.get("match")
 	if state == null and sheet != Sheet.WALLET:
 		sheet = Sheet.NONE
-	var key := "%d|%d|%s|%s" % [sheet, inspected, snap.wallet.sol, snap.busy]
+	var key := "%d|%d|%s|%s|%s|%s|%s|%s" % [sheet, inspected, snap.wallet, snap.account, snap.wallets, snap.busy,
+		DuelAccount.view, DuelAccount.amount]
 	var opened: bool = sheet != Sheet.NONE and _keys.get(_sheet, "").split("|")[0] != str(sheet)
 	if not _redraw(_sheet, key, _build_sheet):
 		return
@@ -592,17 +602,7 @@ func _build_sheet() -> void:
 
 
 func _build_wallet(card: Control) -> void:
-	DuelUi.label(card, "Wallet", Rect2(0, 30, 680, 70), 56, DuelUi.GOLD)
-	DuelUi.label(card, "%.3f SOL" % snap.wallet.sol, Rect2(0, 140, 680, 90), 76, DuelUi.CREAM)
-	var address: String = snap.wallet.address
-	DuelUi.label(card, address.left(6) + "..." + address.right(6), Rect2(0, 232, 680, 40), 30, DuelUi.DIM)
-	DuelUi.label(card, "Devnet test money, no real value", Rect2(0, 280, 680, 40), 28, DuelUi.DIM)
-	_action(card, load("res://assets/ui/shop/button-green.png"), Rect2(140, 360, 400, 120),
-		"GET TEST SOL", 40, func(): _run("airdrop"))
-	DuelUi.button(card, load("res://assets/ui/shop/button-blue.png"), Rect2(140, 500, 400, 120),
-		"COPY ADDRESS", 40, func(): _js("copy", address))
-	if snap.wallet.kind == "browser":
-		DuelUi.link(card, "Use Phantom instead", Rect2(140, 640, 400, 60), func(): _run("phantom"))
+	DuelAccount.build(card, self)
 	_sound_toggle(card, 705)
 
 

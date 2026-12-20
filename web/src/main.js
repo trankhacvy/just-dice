@@ -3,12 +3,18 @@ import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { Client } from "./client.js";
 import { FakeClient } from "./fake.js";
 import { Phase, STALL_SECONDS, WAITING } from "./protocol.js";
+import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 
 const BALANCE_MS = 4000;
 /** Offer to collect by hand once the crank is this late. */
 const PAYOUT_LATE_MS = 8000;
-const AIRDROP_LAMPORTS = 0.5 * LAMPORTS_PER_SOL;
+/** What a demo player gets each time. */
+const DEMO_LAMPORTS = 0.2 * LAMPORTS_PER_SOL;
+/** A demo purse this full gets no more. */
+const DEMO_ENOUGH = 0.4 * LAMPORTS_PER_SOL;
 const FAUCET_URL = "https://faucet.solana.com";
+/** How long a reload waits for the remembered extension to register. */
+const WALLET_WAIT_MS = 1500;
 
 // ?player=2 tách khoá, để thử hai người chơi trên cùng một trình duyệt.
 const params = new URLSearchParams(location.search);
@@ -30,58 +36,115 @@ function savedKeypair(name) {
 
 const burnerKey = savedKeypair("burner");
 const burner = {
-  kind: "browser",
   publicKey: burnerKey.publicKey,
   sign: async (transaction) => {
-    transaction.sign(burnerKey);
+    transaction.partialSign(burnerKey);
     return transaction;
   },
 };
 const client = fake
   ? new FakeClient(params)
-  : new Client({ wallet: burner, session: savedKeypair("session") });
+  : new Client({ owner: burner, session: savedKeypair("session") });
 
+// Ví tiền cho người chơi thử. Build nhúng khoá này; thiếu thì xin faucet devnet.
+const bank =
+  typeof DEMO_BANK_KEY !== "undefined" && DEMO_BANK_KEY
+    ? Keypair.fromSecretKey(Uint8Array.from(DEMO_BANK_KEY))
+    : null;
+
+/** "" là chưa đăng nhập, "demo" hoặc "wallet". */
+let mode = "";
+let walletName = "";
+let ready = false;
 let balance = 0;
+let pocket = 0;
 let busy = "";
 let error = "";
 let invite = params.get("match") ?? (params.has("invite") ? "fake" : "");
+// Ví extension đang nối.
+let link = null;
 // Trận đang chờ crank trả thưởng và thời điểm bắt đầu chờ.
 let unpaid = { id: "", since: 0 };
 
 async function refreshBalance() {
-  balance = await client.balance();
+  if (!mode) return;
+  const owner = client.owner;
+  const next = await Promise.all([client.balance(), client.pocket(), client.ready()]);
+  // Đổi ví giữa lúc đọc thì bỏ kết quả cũ.
+  if (owner === client.owner) [balance, pocket, ready] = next;
 }
 
-async function usePhantom() {
-  const phantom = window.phantom?.solana;
-  if (!phantom) throw new Error("Phantom is not installed");
-
-  const { publicKey } = await phantom.connect();
-  client.wallet = {
-    kind: "phantom",
-    publicKey: new PublicKey(publicKey.toBytes()),
-    sign: (transaction) => phantom.signTransaction(transaction),
-  };
+/** Each owner has its own purse and stakes, so the open match follows the owner. */
+async function useAccount(next, owner) {
+  mode = next;
+  localStorage.setItem(storageKey("account"), next);
+  client.useOwner(owner);
+  client.forget();
+  balance = pocket = 0;
+  ready = false;
+  await resume();
   await refreshBalance();
 }
 
-async function airdrop() {
-  try {
-    await client.airdrop(AIRDROP_LAMPORTS);
-  } catch {
-    await navigator.clipboard?.writeText(client.wallet.publicKey.toBase58()).catch(() => {});
-    window.open(FAUCET_URL, "_blank");
-    throw new Error("Faucet is busy. Address copied, use faucet.solana.com");
+async function grant() {
+  const full = balance >= DEMO_ENOUGH;
+  if (full && ready) throw new Error("You have plenty for now");
+
+  // Đủ xu mà hết phí mạng thì chỉ nạp phí.
+  if (bank || fake) await client.fund(full ? 0 : DEMO_LAMPORTS, bank ?? true);
+  else {
+    await client.airdrop(DEMO_LAMPORTS * 2).catch(() => {
+      throw new Error("The demo is out of coins. Try again later");
+    });
+    await client.fund(DEMO_LAMPORTS);
   }
   await refreshBalance();
 }
 
+async function playDemo() {
+  const owner = fake ? { publicKey: Keypair.generate().publicKey } : burner;
+  await useAccount("demo", owner);
+  if (!ready || balance === 0) await grant();
+}
+
+// Chain giả đóng vai Phantom, không cần cài gì.
+const fakeWallet = { publicKey: Keypair.generate().publicKey };
+const openWallet = fake
+  ? async (name) => ({ signer: { ...fakeWallet, name }, close: async () => {} })
+  : connectWallet;
+
+async function signIn(name, options) {
+  link = await openWallet(name, { ...options, onChange: switchAccount });
+  walletName = name;
+  localStorage.setItem(storageKey("wallet"), name);
+  await useAccount("wallet", link.signer);
+}
+
+async function logOut() {
+  localStorage.removeItem(storageKey("account"));
+  await link?.close().catch((failure) => console.warn(failure));
+  link = null;
+  mode = "";
+  client.forget();
+  balance = pocket = 0;
+  ready = false;
+}
+
+// Đổi giữa lúc đang gửi lệnh sẽ làm lệnh đó ký nhầm ví, nên đợi xong.
+function switchAccount(owner) {
+  if (busy) return setTimeout(switchAccount, REFRESH_MS, owner);
+  run(owner ? "account" : "logout", owner);
+}
+
+const matchKey = () => storageKey(`match-${client.purse.toBase58()}`);
+
 function remember() {
-  if (client.match) localStorage.setItem(storageKey("match"), client.match.toBase58());
+  if (client.match) localStorage.setItem(matchKey(), client.match.toBase58());
 }
 
 async function resume() {
-  const address = fake ? invite : invite || localStorage.getItem(storageKey("match"));
+  const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
+  const address = invite || saved;
   if (!address) return;
 
   await client.open(address);
@@ -93,25 +156,38 @@ async function resume() {
 }
 
 function leave() {
-  localStorage.removeItem(storageKey("match"));
+  localStorage.removeItem(matchKey());
   invite = "";
   client.forget();
 }
 
+/** Money moved, so read it again before the next frame shows. */
+const paying = (step) => async (...args) => {
+  await step(...args);
+  await refreshBalance();
+};
+
+const lamports = (sol) => Math.round(sol * LAMPORTS_PER_SOL);
+
 const actions = {
-  airdrop: { label: "Getting test SOL", run: airdrop },
-  phantom: { label: "Connecting Phantom", run: usePhantom },
-  bot: { label: "Staking", run: (sol) => client.create(Math.round(sol * LAMPORTS_PER_SOL), true).then(remember) },
-  challenge: { label: "Staking", run: (sol) => client.create(Math.round(sol * LAMPORTS_PER_SOL), false).then(remember) },
-  join: { label: "Joining", run: () => client.join().then(remember) },
-  cancel: { label: "Refunding", run: () => client.cancel() },
+  demo: { label: "Setting up", run: playDemo },
+  more: { label: "Setting up", run: grant },
+  signin: { label: "Check Phantom", run: (name) => signIn(name) },
+  account: { label: "Switching account", run: (owner) => useAccount("wallet", owner) },
+  logout: { label: "Logging out", run: logOut },
+  add: { label: "Check Phantom", run: paying((sol) => client.fund(lamports(sol))) },
+  cashout: { label: "Check Phantom", run: paying(() => client.cashOut()) },
+  bot: { label: "Staking", run: paying((sol) => client.create(lamports(sol), true).then(remember)) },
+  challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).then(remember)) },
+  join: { label: "Joining", run: paying(() => client.join().then(remember)) },
+  cancel: { label: "Refunding", run: paying(() => client.cancel()) },
   start: { label: "Shuffling the draft", run: () => client.start() },
   pick: { label: "Drafting", run: (index, die, face) => client.pick(index, die, face) },
   roll: { label: "Rolling", run: () => client.roll() },
   commit: { label: "Resolving", run: (die) => client.commit(die) },
   retry: { label: "Asking the oracle again", run: () => client.retry() },
   claim: { label: "Claiming timeout", run: () => client.claim() },
-  collect: { label: "Paying out", run: () => client.collect().then(refreshBalance) },
+  collect: { label: "Paying out", run: paying(() => client.collect()) },
   refresh: { label: "Reloading", run: () => client.refresh() },
   leave: { label: "", run: leave },
 };
@@ -167,10 +243,11 @@ function matchSnapshot() {
 function snapshot() {
   return JSON.stringify({
     wallet: {
-      kind: client.wallet.kind,
-      address: client.wallet.publicKey.toBase58(),
+      address: mode ? client.owner.publicKey.toBase58() : "",
       sol: balance / LAMPORTS_PER_SOL,
     },
+    account: { mode, ready, name: walletName, pocket: pocket / LAMPORTS_PER_SOL },
+    wallets: fake ? ["Phantom"] : listWallets(),
     busy,
     error,
     vrfMs: client.vrfMs,
@@ -201,6 +278,20 @@ async function watchBalance() {
   setTimeout(watchBalance, BALANCE_MS);
 }
 
+/** Reopens the remembered account without a popup, then its match. */
+async function restore() {
+  const saved = localStorage.getItem(storageKey("account"));
+  const name = localStorage.getItem(storageKey("wallet"));
+  if (saved === "demo" && !fake) return useAccount("demo", burner);
+
+  if (saved === "wallet" && name && !fake && (await waitForWallet(name, WALLET_WAIT_MS))) {
+    // Ví đã rút quyền thì coi như chưa đăng nhập.
+    await signIn(name, { silent: true }).catch((failure) => console.warn(failure));
+    if (mode) return;
+  }
+  await resume();
+}
+
 window.duel = {
   snapshot,
   run,
@@ -208,6 +299,10 @@ window.duel = {
   open: (url) => window.open(url, "_blank"),
 };
 
-resume().catch((failure) => (error = failure.message));
+// Giữ khoá trong lúc khôi phục để không lệnh nào chạy bằng nhầm ví.
+busy = "Loading";
+restore()
+  .catch((failure) => (error = failure.message))
+  .finally(() => (busy = ""));
 watch();
 watchBalance();

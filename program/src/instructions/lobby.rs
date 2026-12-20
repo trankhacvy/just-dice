@@ -5,57 +5,29 @@ use pinocchio::{
     sysvars::{rent::Rent, Sysvar},
     AccountView, Address, ProgramResult,
 };
-use pinocchio_system::instructions::{Allocate, Assign};
 
 use super::money::{
-    deposit, find_vault, house_deposit, pay_out, require_address, second_wallet, MAX_STAKE,
-    MIN_STAKE,
+    find_vault, house_deposit, pay_out, require_address, second_wallet, MAX_STAKE, MIN_STAKE,
 };
-use super::{is_player, lobby_deadline, now, require_signer, Error};
+use super::purse::{debit, require_session};
+use super::{create_owned, is_player, lobby_deadline, now, require_signer, Error};
 use crate::state::{load, store, Meta, MATCH_LEN, MATCH_SEED};
 
-/// Creates the match account even if someone sent it lamports first. Fails on an
-/// account that already exists, so a match cannot be reset.
-fn create_owned(
-    program_id: &Address,
-    payer: &AccountView,
-    account: &AccountView,
-    signers: &[Signer],
-) -> ProgramResult {
-    let rent = Rent::get()?.try_minimum_balance(MATCH_LEN)?;
-    let missing = rent.saturating_sub(account.lamports());
-
-    if missing > 0 {
-        deposit(payer, account, missing)?;
-    }
-    // `Allocate` refuses an account that holds data or has another owner.
-    Allocate {
-        account,
-        space: MATCH_LEN as u64,
-    }
-    .invoke_signed(signers)?;
-    Assign {
-        account,
-        owner: program_id,
-    }
-    .invoke_signed(signers)
-}
-
-/// Data: match_id u64, stake u64, session key, vs_bot u8.
+/// Data: match_id u64, stake u64, vs_bot u8.
+///
+/// The session signs and the stake comes out of its purse. The house pays the rent
+/// of the match account, so a player pays exactly the stake.
 pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    let [creator, match_account, vault, house, _system_program] = accounts else {
+    let [session, purse, match_account, vault, house, _system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    require_signer(creator)?;
+    require_session(program_id, purse, session)?;
 
     let (match_id, rest) = data
         .split_first_chunk::<8>()
         .ok_or(ProgramError::InvalidInstructionData)?;
     let (stake, rest) = rest
         .split_first_chunk::<8>()
-        .ok_or(ProgramError::InvalidInstructionData)?;
-    let (session, rest) = rest
-        .split_first_chunk::<32>()
         .ok_or(ProgramError::InvalidInstructionData)?;
     let &[vs_bot] = rest else {
         return Err(ProgramError::InvalidInstructionData);
@@ -67,22 +39,26 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     }
 
     let (address, bump) = Address::find_program_address(
-        &[MATCH_SEED, creator.address().as_ref(), match_id],
+        &[MATCH_SEED, purse.address().as_ref(), match_id],
         program_id,
     );
     require_address(match_account, &address)?;
     require_address(vault, &find_vault(&address, program_id).0)?;
 
+    let rent = Rent::get()?.try_minimum_balance(MATCH_LEN)?;
+    let missing = rent.saturating_sub(match_account.lamports());
+    if missing > 0 {
+        house_deposit(program_id, house, match_account, missing)?;
+    }
     let bump_seed = [bump];
     let seeds = [
         Seed::from(MATCH_SEED),
-        Seed::from(creator.address().as_ref()),
+        Seed::from(purse.address().as_ref()),
         Seed::from(match_id),
         Seed::from(&bump_seed),
     ];
-    create_owned(program_id, creator, match_account, &[Signer::from(&seeds)])?;
+    create_owned(program_id, match_account, MATCH_LEN, &[Signer::from(&seeds)])?;
 
-    deposit(creator, vault, stake)?;
     if vs_bot != 0 {
         house_deposit(program_id, house, vault, stake)?;
     }
@@ -95,22 +71,19 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         stake,
         deadline: lobby_deadline()?,
         nonce: 0,
-        wallets: [*creator.address(), Address::default()],
-        sessions: [Address::new_from_array(*session), Address::default()],
+        wallets: [*purse.address(), Address::default()],
+        sessions: [*session.address(), Address::default()],
     };
-    store(match_account, &Game::default(), &meta)
+    store(match_account, &Game::default(), &meta)?;
+
+    debit(purse, vault, stake)
 }
 
-/// Data: session key.
-pub fn join(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> ProgramResult {
-    let [joiner, match_account, vault, _system_program] = accounts else {
+pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [session, purse, match_account, vault] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
     };
-    require_signer(joiner)?;
-
-    let session: [u8; 32] = data
-        .try_into()
-        .map_err(|_| ProgramError::InvalidInstructionData)?;
+    require_session(program_id, purse, session)?;
     let (game, mut meta) = load(program_id, match_account)?;
 
     if game.phase != Phase::Lobby || meta.has_both_players() {
@@ -118,12 +91,12 @@ pub fn join(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Prog
     }
     require_address(vault, &find_vault(match_account.address(), program_id).0)?;
 
-    meta.wallets[Seat::B as usize] = *joiner.address();
-    meta.sessions[Seat::B as usize] = Address::new_from_array(session);
+    meta.wallets[Seat::B as usize] = *purse.address();
+    meta.sessions[Seat::B as usize] = *session.address();
     meta.deadline = lobby_deadline()?;
     store(match_account, &game, &meta)?;
 
-    deposit(joiner, vault, meta.stake)
+    debit(purse, vault, meta.stake)
 }
 
 /// Refunds a match still in the lobby on Solana. Either player may cancel, and

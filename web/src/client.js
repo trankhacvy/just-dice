@@ -1,5 +1,5 @@
 // Plays matches: sends the instructions and follows the account across both chains.
-import { Connection, PublicKey, Transaction } from "@solana/web3.js";
+import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import * as program from "./protocol.js";
 import { Ix, Phase, WAITING } from "./protocol.js";
@@ -14,6 +14,8 @@ const PAYOUT_WAIT_MS = 8_000;
 /** A crank that has not acted for this long has stopped. */
 const STALLED_MS = 12_000;
 /** The phases in which the bot has a move to make. */
+/** Left on a demo owner so it can pay its own fees and purse rent. */
+const DEMO_SPARE = 3_000_000;
 const BOT_MOVES = [Phase.DRAFT, Phase.TURN_START, Phase.CHOOSING];
 
 const ERRORS = [
@@ -21,6 +23,10 @@ const ERRORS = [
   "Stake must be 0.01 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
   "Unknown validator", "Unknown oracle",
 ];
+
+/** The session pays network fees and fronts the rent of a delegation. */
+const GAS_TARGET = 15_000_000;
+const GAS_MIN = 6_000_000;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -31,24 +37,78 @@ function explain(error) {
 
 export class Client {
   /**
-   * wallet: { publicKey, sign(transaction) } pays stakes on Solana.
-   * session: Keypair that signs moves on the rollup, with no SOL and no prompts.
+   * owner: { publicKey, sign(transaction) } adds money to its purse and takes it out.
+   * session: Keypair that stakes from the purse and signs moves, with no prompts.
    */
-  constructor({ wallet, session, baseRpc = program.BASE_RPC, erRpc = program.ER_RPC }) {
-    this.wallet = wallet;
+  constructor({ owner, session, baseRpc = program.BASE_RPC, erRpc = program.ER_RPC }) {
     this.session = session;
+    this.useOwner(owner);
     this.base = new Connection(baseRpc, "confirmed");
     this.er = new Connection(erRpc, "confirmed");
     this.forget();
   }
 
-  balance() {
-    return this.base.getBalance(this.wallet.publicKey);
+  useOwner(owner) {
+    this.owner = owner;
+    this.purse = program.purseAddress(owner.publicKey);
+  }
+
+  /** What the purse can stake or pay out. */
+  async balance() {
+    const account = await this.base.getAccountInfo(this.purse, "confirmed");
+    if (!account) return 0;
+
+    this.rent ??= await this.base.getMinimumBalanceForRentExemption(program.PURSE_LEN);
+    return account.lamports - this.rent;
+  }
+
+  /** What the owner's own wallet holds. */
+  pocket() {
+    return this.base.getBalance(this.owner.publicKey);
+  }
+
+  /** Whether this device's session may stake from the purse. */
+  async ready() {
+    const account = await this.base.getAccountInfo(this.purse, "confirmed");
+    return !!account && Buffer.from(account.data).equals(this.session.publicKey.toBuffer());
+  }
+
+  /**
+   * One approval: allows this session, moves lamports into the purse and tops up
+   * its fees. `bank` is a keypair that first gives a demo owner the money.
+   */
+  async fund(lamports, bank) {
+    const owner = this.owner.publicKey;
+    const session = this.session.publicKey;
+    const transfer = (from, toPubkey, amount) =>
+      SystemProgram.transfer({ fromPubkey: from, toPubkey, lamports: amount });
+
+    const held = await this.base.getBalance(session);
+    const gas = held < GAS_MIN ? GAS_TARGET - held : 0;
+    const instructions = [program.fund(owner, session)];
+    if (lamports > 0) instructions.push(transfer(owner, this.purse, lamports));
+    if (gas > 0) instructions.push(transfer(owner, session, gas));
+
+    if (!bank) return this.send(this.base, instructions, this.owner);
+
+    instructions.unshift(transfer(bank.publicKey, owner, lamports + gas + DEMO_SPARE));
+    return this.send(this.base, instructions, {
+      publicKey: bank.publicKey,
+      sign: async (transaction) => {
+        transaction.partialSign(bank);
+        return this.owner.sign(transaction);
+      },
+    });
   }
 
   async airdrop(lamports) {
-    const signature = await this.base.requestAirdrop(this.wallet.publicKey, lamports);
+    const signature = await this.base.requestAirdrop(this.owner.publicKey, lamports);
     await this.base.confirmTransaction(signature, "confirmed");
+  }
+
+  async cashOut() {
+    const lamports = await this.balance();
+    await this.send(this.base, [program.withdraw(this.owner.publicKey, lamports)], this.owner);
   }
 
   forget() {
@@ -137,7 +197,7 @@ export class Client {
 
   get seat() {
     if (!this.state) return -1;
-    return this.state.players.findIndex((player) => player.wallet.equals(this.wallet.publicKey));
+    return this.state.players.findIndex((player) => player.wallet.equals(this.purse));
   }
 
   async send(connection, instructions, sign) {
@@ -161,19 +221,23 @@ export class Client {
     throw new Error("The network did not confirm in time");
   }
 
-  onBase(...instructions) {
-    return this.send(this.base, instructions, this.wallet);
-  }
-
-  onRollup(instruction) {
+  get signer() {
     const session = this.session;
-    return this.send(this.er, [instruction], {
+    return {
       publicKey: session.publicKey,
       sign: async (transaction) => {
         transaction.sign(session);
         return transaction;
       },
-    });
+    };
+  }
+
+  onBase(...instructions) {
+    return this.send(this.base, instructions, this.signer);
+  }
+
+  onRollup(instruction) {
+    return this.send(this.er, [instruction], this.signer);
   }
 
   async until(check, label, timeout = TIMEOUT_MS) {
@@ -187,13 +251,11 @@ export class Client {
 
   async create(stake, vsBot) {
     const matchId = Date.now();
-    const wallet = this.wallet.publicKey;
-    const match = program.matchAddress(wallet, matchId);
-    const instructions = [
-      program.create(wallet, match, matchId, stake, this.session.publicKey, vsBot),
-    ];
-    // A bot match needs nobody else, so one approval covers both.
-    if (vsBot) instructions.push(program.delegate(wallet, match));
+    const session = this.session.publicKey;
+    const match = program.matchAddress(this.purse, matchId);
+    const instructions = [program.create(session, this.purse, match, matchId, stake, vsBot)];
+    // A bot match needs nobody else, so it goes to the rollup at once.
+    if (vsBot) instructions.push(program.delegate(session, match));
 
     await this.onBase(...instructions);
     this.forget();
@@ -203,17 +265,17 @@ export class Client {
   }
 
   async join() {
-    const wallet = this.wallet.publicKey;
+    const session = this.session.publicKey;
     await this.onBase(
-      program.join(wallet, this.match, this.session.publicKey),
-      program.delegate(wallet, this.match),
+      program.join(session, this.purse, this.match),
+      program.delegate(session, this.match),
     );
     await this.refresh();
     return this.until(() => this.delegated, "joining");
   }
 
   async cancel() {
-    await this.onBase(program.cancel(this.wallet.publicKey, this.match, this.state));
+    await this.onBase(program.cancel(this.session.publicKey, this.match, this.state));
     return this.until(() => this.state.phase === Phase.FINISHED, "refund");
   }
 

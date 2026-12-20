@@ -2,21 +2,25 @@ mod crank;
 mod lobby;
 mod money;
 mod play;
+mod purse;
 mod rollup;
 mod tick;
 
 pub use lobby::{cancel, create, join};
 pub use money::settle;
 pub use play::{callback_randomness, claim_timeout, commit, pick, retry, roll, start};
+pub use purse::{fund, withdraw};
 pub use rollup::{callback_undelegate, close, delegate};
 pub use tick::tick;
 
 use dice_duel_rules::{Game, Outcome, Phase, RuleError, Seat};
 use pinocchio::{
+    cpi::Signer,
     error::ProgramError,
     sysvars::{clock::Clock, Sysvar},
-    AccountView, Address,
+    AccountView, Address, ProgramResult,
 };
+use pinocchio_system::instructions::{Allocate, Assign};
 
 use crate::state::Meta;
 
@@ -89,6 +93,27 @@ fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
 /// A seated human, by wallet or session key.
 fn is_player(meta: &Meta, key: &Address) -> bool {
     meta.controls(Seat::A, key) || (!meta.vs_bot && meta.controls(Seat::B, key))
+}
+
+/// Turns a funded PDA into an account of this program, even if someone sent it
+/// lamports first. Fails on an account that already exists, so it cannot be reset.
+fn create_owned(
+    program_id: &Address,
+    account: &AccountView,
+    space: usize,
+    signers: &[Signer],
+) -> ProgramResult {
+    // `Allocate` refuses an account that holds data or has another owner.
+    Allocate {
+        account,
+        space: space as u64,
+    }
+    .invoke_signed(signers)?;
+    Assign {
+        account,
+        owner: program_id,
+    }
+    .invoke_signed(signers)
 }
 
 fn require_signer(account: &AccountView) -> Result<(), ProgramError> {

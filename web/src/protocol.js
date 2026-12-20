@@ -16,7 +16,7 @@ const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111")
 
 export const Ix = Object.freeze({
   CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
-  COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13,
+  COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13, FUND: 14, WITHDRAW: 15,
 });
 export const Phase = Object.freeze({
   LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
@@ -31,6 +31,8 @@ const SLOTS = 6;
 const POOL = 6;
 const PLAYER_AT = [58, 144];
 const MATCH_LEN = 230;
+/** A purse holds only the session key. */
+export const PURSE_LEN = 32;
 
 export const find = (seeds, owner = PROGRAM) => PublicKey.findProgramAddressSync(seeds, owner)[0];
 
@@ -44,6 +46,8 @@ export const matchAddress = (creator, matchId) =>
   find([Buffer.from("match"), creator.toBuffer(), u64(matchId)]);
 export const vaultAddress = (match) => find([Buffer.from("vault"), match.toBuffer()]);
 export const HOUSE = find([Buffer.from("house")]);
+/** The game wallet of an owner. Matches record it as the player. */
+export const purseAddress = (owner) => find([Buffer.from("purse"), owner.toBuffer()]);
 
 const meta = (pubkey, isWritable = false, isSigner = false) => ({ pubkey, isWritable, isSigner });
 
@@ -55,17 +59,26 @@ function build(ix, keys, ...data) {
   });
 }
 
-export const create = (wallet, match, matchId, stake, session, vsBot) =>
-  build(Ix.CREATE, [
-    meta(wallet, true, true), meta(match, true), meta(vaultAddress(match), true),
-    meta(HOUSE, true), meta(SystemProgram.programId),
-  ], u64(matchId), u64(stake), session.toBuffer(), [vsBot ? 1 : 0]);
-
-export const join = (wallet, match, session) =>
-  build(Ix.JOIN, [
-    meta(wallet, true, true), meta(match, true), meta(vaultAddress(match), true),
-    meta(SystemProgram.programId),
+/** Lets `session` stake from the owner's purse, creating the purse if needed. */
+export const fund = (owner, session) =>
+  build(Ix.FUND, [
+    meta(owner, true, true), meta(purseAddress(owner), true), meta(SystemProgram.programId),
   ], session.toBuffer());
+
+export const withdraw = (owner, lamports) =>
+  build(Ix.WITHDRAW, [meta(owner, true, true), meta(purseAddress(owner), true)], u64(lamports));
+
+export const create = (session, purse, match, matchId, stake, vsBot) =>
+  build(Ix.CREATE, [
+    meta(session, true, true), meta(purse, true), meta(match, true),
+    meta(vaultAddress(match), true), meta(HOUSE, true), meta(SystemProgram.programId),
+  ], u64(matchId), u64(stake), [vsBot ? 1 : 0]);
+
+export const join = (session, purse, match) =>
+  build(Ix.JOIN, [
+    meta(session, true, true), meta(purse, true), meta(match, true),
+    meta(vaultAddress(match), true),
+  ]);
 
 export function delegate(wallet, match) {
   const bytes = match.toBuffer();
@@ -74,7 +87,7 @@ export function delegate(wallet, match) {
     meta(find([Buffer.from("buffer"), bytes]), true),
     meta(find([Buffer.from("delegation"), bytes], DELEGATION), true),
     meta(find([Buffer.from("delegation-metadata"), bytes], DELEGATION), true),
-    meta(SystemProgram.programId), meta(DELEGATION), meta(VALIDATOR),
+    meta(SystemProgram.programId), meta(DELEGATION), meta(VALIDATOR), meta(HOUSE, true),
   ]);
 }
 

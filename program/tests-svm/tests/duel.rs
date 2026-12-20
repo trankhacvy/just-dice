@@ -30,6 +30,10 @@ const CLOSE: u64 = 10;
 const SETTLE: u64 = 11;
 const CALLBACK: u64 = 12;
 const TICK: u64 = 13;
+const FUND: u64 = 14;
+const WITHDRAW: u64 = 15;
+/// What a purse starts with.
+const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 
 /// Ephemeral slots in one second.
 const SLOTS_PER_SECOND: u64 = 20;
@@ -59,6 +63,7 @@ const DRAW: u8 = 3;
 struct Seat {
     wallet: Keypair,
     session: Keypair,
+    purse: Address,
 }
 
 struct Duel {
@@ -81,9 +86,15 @@ impl Duel {
         svm.add_program_from_file(program, so)
             .expect("run cargo build-sbf first");
 
-        let seats = [(); 2].map(|_| Seat {
-            wallet: Keypair::new(),
-            session: Keypair::new(),
+        let seats = [(); 2].map(|_| {
+            let wallet = Keypair::new();
+            let owner = wallet.pubkey();
+            let purse = Address::find_program_address(&[b"purse", owner.as_ref()], &program).0;
+            Seat {
+                wallet,
+                session: Keypair::new(),
+                purse,
+            }
         });
         for seat in &seats {
             svm.airdrop(&seat.wallet.pubkey(), LAMPORTS_PER_SOL)
@@ -94,7 +105,7 @@ impl Duel {
         let house = Address::find_program_address(&[b"house"], &program).0;
         svm.airdrop(&house, LAMPORTS_PER_SOL).unwrap();
 
-        let creator = seats[0].wallet.pubkey();
+        let creator = seats[0].purse;
         let game = Address::find_program_address(
             &[b"match", creator.as_ref(), &1u64.to_le_bytes()],
             &program,
@@ -111,33 +122,79 @@ impl Duel {
             vault,
             house,
         };
-        let data = [
-            &1u64.to_le_bytes()[..],
-            &STAKE.to_le_bytes(),
-            duel.seats[0].session.pubkey().as_ref(),
-            &[vs_bot as u8],
-        ]
-        .concat();
-        let accounts = vec![
-            AccountMeta::new(creator, true),
-            AccountMeta::new(game, false),
-            AccountMeta::new(vault, false),
-            AccountMeta::new(house, false),
-            AccountMeta::new_readonly(SYSTEM, false),
-        ];
-        duel.wallet_send(0, CREATE, &data, accounts).unwrap();
+        for seat in 0..2 {
+            let session = duel.seats[seat].session.pubkey();
+            duel.fund(seat, seat, &session).unwrap();
+            let purse = duel.seats[seat].purse;
+            duel.svm.airdrop(&purse, DEPOSIT).unwrap();
+        }
+        duel.create(0, 1).unwrap();
         duel
     }
 
-    fn join(&mut self) -> Sent {
-        let data = self.seats[1].session.pubkey().to_bytes();
+    /// `signer` sets the session of the purse of `seat`.
+    fn fund(&mut self, signer: usize, seat: usize, session: &Address) -> Sent {
         let accounts = vec![
-            AccountMeta::new(self.seats[1].wallet.pubkey(), true),
-            AccountMeta::new(self.game, false),
-            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.seats[signer].wallet.pubkey(), true),
+            AccountMeta::new(self.seats[seat].purse, false),
             AccountMeta::new_readonly(SYSTEM, false),
         ];
-        self.wallet_send(1, JOIN, &data, accounts)
+        self.wallet_send(signer, FUND, &session.to_bytes(), accounts)
+    }
+
+    fn withdraw(&mut self, signer: usize, seat: usize, lamports: u64) -> Sent {
+        let accounts = vec![
+            AccountMeta::new(self.seats[signer].wallet.pubkey(), true),
+            AccountMeta::new(self.seats[seat].purse, false),
+        ];
+        self.wallet_send(signer, WITHDRAW, &lamports.to_le_bytes(), accounts)
+    }
+
+    /// The match of seat 0 with this id, staked by `signer`'s session.
+    fn create(&mut self, signer: usize, id: u64) -> Sent {
+        let purse = self.seats[0].purse;
+        let game = Address::find_program_address(
+            &[b"match", purse.as_ref(), &id.to_le_bytes()],
+            &self.program,
+        )
+        .0;
+        let vault = Address::find_program_address(&[b"vault", game.as_ref()], &self.program).0;
+        let data = [
+            &id.to_le_bytes()[..],
+            &STAKE.to_le_bytes(),
+            &[self.vs_bot as u8],
+        ]
+        .concat();
+        let accounts = vec![
+            AccountMeta::new(self.seats[signer].session.pubkey(), true),
+            AccountMeta::new(purse, false),
+            AccountMeta::new(game, false),
+            AccountMeta::new(vault, false),
+            AccountMeta::new(self.house, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ];
+        self.session_send(signer, CREATE, &data, accounts)
+    }
+
+    fn join(&mut self) -> Sent {
+        let accounts = vec![
+            AccountMeta::new(self.seats[1].session.pubkey(), true),
+            AccountMeta::new(self.seats[1].purse, false),
+            AccountMeta::new(self.game, false),
+            AccountMeta::new(self.vault, false),
+        ];
+        self.session_send(1, JOIN, &[], accounts)
+    }
+
+    fn session_send(
+        &mut self,
+        seat: usize,
+        ix: u64,
+        data: &[u8],
+        accounts: Vec<AccountMeta>,
+    ) -> Sent {
+        let signer = self.seats[seat].session.insecure_clone();
+        self.send(Base, &signer, ix, data, accounts)
     }
 
     fn delegate(&mut self, validator: Address) -> Sent {
@@ -146,7 +203,7 @@ impl Duel {
             Address::find_program_address(&[seed, game.as_ref()], owner).0
         };
         let accounts = vec![
-            AccountMeta::new(self.seats[0].wallet.pubkey(), true),
+            AccountMeta::new(self.seats[0].session.pubkey(), true),
             AccountMeta::new(game, false),
             AccountMeta::new_readonly(program, false),
             AccountMeta::new(pda(b"buffer", &program), false),
@@ -155,8 +212,9 @@ impl Duel {
             AccountMeta::new_readonly(SYSTEM, false),
             AccountMeta::new_readonly(DELEGATION, false),
             AccountMeta::new_readonly(validator, false),
+            AccountMeta::new(self.house, false),
         ];
-        self.wallet_send(0, DELEGATE, &[], accounts)
+        self.session_send(0, DELEGATE, &[], accounts)
     }
 
     fn send(
@@ -334,7 +392,7 @@ impl Duel {
 
     fn assert_paid_out(&self, before: [u64; 2]) {
         let outcome = self.data(Base)[OUTCOME];
-        let (a, b) = (self.seats[0].wallet.pubkey(), self.second_wallet());
+        let (a, b) = (self.seats[0].purse, self.second_wallet());
         let won = [self.balance(&a) - before[0], self.balance(&b) - before[1]];
         let expected = match outcome {
             WIN_A => [2 * STAKE, 0],
@@ -349,7 +407,7 @@ impl Duel {
     }
 
     fn balances(&self) -> [u64; 2] {
-        let a = self.seats[0].wallet.pubkey();
+        let a = self.seats[0].purse;
         [self.balance(&a), self.balance(&self.second_wallet())]
     }
 
@@ -368,7 +426,7 @@ impl Duel {
         if self.vs_bot {
             self.house
         } else {
-            self.seats[1].wallet.pubkey()
+            self.seats[1].purse
         }
     }
 
@@ -376,7 +434,7 @@ impl Duel {
         vec![
             AccountMeta::new(self.game, false),
             AccountMeta::new(self.vault, false),
-            AccountMeta::new(self.seats[0].wallet.pubkey(), false),
+            AccountMeta::new(self.seats[0].purse, false),
             AccountMeta::new(self.second_wallet(), false),
             AccountMeta::new_readonly(SYSTEM, false),
         ]
@@ -598,15 +656,15 @@ fn a_player_cannot_pick_who_runs_the_match() {
 fn cancelling_before_the_match_refunds_both_stakes() {
     let mut duel = Duel::new(false);
     duel.join().unwrap();
-    let (a, b) = (duel.seats[0].wallet.pubkey(), duel.seats[1].wallet.pubkey());
+    let (a, b) = (duel.seats[0].purse, duel.seats[1].purse);
     let before = [duel.balance(&a), duel.balance(&b)];
 
-    let accounts = [vec![AccountMeta::new(b, true)], duel.payout_accounts()].concat();
-    duel.wallet_send(1, CANCEL, &[], accounts).unwrap();
+    let signer = duel.seats[1].session.pubkey();
+    let accounts = [vec![AccountMeta::new(signer, true)], duel.payout_accounts()].concat();
+    duel.session_send(1, CANCEL, &[], accounts).unwrap();
 
-    // B also paid the fee of its own cancel.
     assert_eq!(duel.balance(&a) - before[0], STAKE);
-    assert!(duel.balance(&b) > before[1] + STAKE - 10_000);
+    assert_eq!(duel.balance(&b) - before[1], STAKE);
     assert_eq!(duel.balance(&duel.vault), 0);
 }
 
@@ -675,22 +733,102 @@ fn an_open_match_outlives_a_turn_timer() {
 #[test]
 fn sending_lamports_ahead_does_not_block_a_match() {
     let mut duel = Duel::new(true);
-    let creator = duel.seats[0].wallet.pubkey();
+    let purse = duel.seats[0].purse;
     let id = 2u64.to_le_bytes();
-    let game = Address::find_program_address(&[b"match", creator.as_ref(), &id], &duel.program).0;
+    let game = Address::find_program_address(&[b"match", purse.as_ref(), &id], &duel.program).0;
     duel.svm.airdrop(&game, 1_000_000).unwrap();
-    let vault = Address::find_program_address(&[b"vault", game.as_ref()], &duel.program).0;
 
-    let data = [&id[..], &STAKE.to_le_bytes(), &[0; 32], &[1]].concat();
-    let accounts = vec![
-        AccountMeta::new(creator, true),
-        AccountMeta::new(game, false),
-        AccountMeta::new(vault, false),
-        AccountMeta::new(duel.house, false),
-        AccountMeta::new_readonly(SYSTEM, false),
-    ];
+    duel.create(0, 2).unwrap();
+}
 
-    duel.wallet_send(0, CREATE, &data, accounts).unwrap();
+#[test]
+fn a_player_pays_exactly_the_stake() {
+    let mut duel = Duel::new(true);
+    let before = duel.balance(&duel.seats[0].purse);
+
+    duel.create(0, 2).unwrap();
+
+    assert_eq!(before - duel.balance(&duel.seats[0].purse), STAKE);
+}
+
+#[test]
+fn moving_a_match_to_the_rollup_costs_the_session_only_the_fee() {
+    let mut duel = Duel::new(true);
+    let session = duel.seats[0].session.pubkey();
+    let before = duel.balance(&session);
+    let validator = duel.svm.validator_identity();
+
+    duel.delegate(validator).unwrap();
+
+    assert!(before - duel.balance(&session) <= 10_000);
+}
+
+#[test]
+fn only_the_owner_takes_money_out() {
+    let mut duel = Duel::new(true);
+    let owner = duel.seats[0].wallet.pubkey();
+    let (purse, held) = (duel.seats[0].purse, duel.balance(&duel.seats[0].purse));
+
+    let error = duel.withdraw(1, 0, STAKE).unwrap_err();
+    assert!(error.contains("InvalidSeeds"), "{error}");
+    assert_eq!(duel.balance(&purse), held);
+
+    let before = duel.balance(&owner);
+    duel.withdraw(0, 0, STAKE).unwrap();
+    assert_eq!(duel.balance(&purse), held - STAKE);
+    assert!(duel.balance(&owner) > before + STAKE - 10_000);
+}
+
+#[test]
+fn a_purse_keeps_its_rent() {
+    let mut duel = Duel::new(true);
+    let held = duel.balance(&duel.seats[0].purse);
+
+    let error = duel.withdraw(0, 0, held).unwrap_err();
+
+    assert!(error.contains("InsufficientFunds"), "{error}");
+}
+
+#[test]
+fn a_stranger_cannot_stake_from_a_purse() {
+    let mut duel = Duel::new(true);
+
+    let error = duel.create(1, 2).unwrap_err();
+
+    assert!(error.contains("Custom(2)"), "{error}");
+}
+
+#[test]
+fn only_the_owner_chooses_the_session() {
+    let mut duel = Duel::new(true);
+    let session = duel.seats[1].session.pubkey();
+
+    let error = duel.fund(1, 0, &session).unwrap_err();
+
+    assert!(error.contains("InvalidSeeds"), "{error}");
+}
+
+#[test]
+fn a_replaced_session_can_no_longer_stake() {
+    let mut duel = Duel::new(true);
+    duel.fund(0, 0, &Address::new_unique()).unwrap();
+
+    let error = duel.create(0, 2).unwrap_err();
+
+    assert!(error.contains("Custom(2)"), "{error}");
+}
+
+#[test]
+fn a_purse_cannot_stake_more_than_it_holds() {
+    let mut duel = Duel::new(true);
+    let held = duel.balance(&duel.seats[0].purse);
+    // One match has already been staked from it.
+    let rent = held - (DEPOSIT - STAKE);
+    duel.withdraw(0, 0, held - rent - STAKE / 2).unwrap();
+
+    let error = duel.create(0, 2).unwrap_err();
+
+    assert!(error.contains("InsufficientFunds"), "{error}");
 }
 
 #[test]

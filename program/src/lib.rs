@@ -30,6 +30,8 @@ pub enum Ix {
     Settle = 11,
     CallbackRandomness = 12,
     Tick = 13,
+    Fund = 14,
+    Withdraw = 15,
 }
 
 /// Fixed by the delegation program.
@@ -52,7 +54,7 @@ pub fn process_instruction(
 
     match u64::from_le_bytes(*head) {
         x if x == Ix::Create as u64 => create(program_id, accounts, payload),
-        x if x == Ix::Join as u64 => join(program_id, accounts, payload),
+        x if x == Ix::Join as u64 => join(program_id, accounts),
         x if x == Ix::Cancel as u64 => cancel(program_id, accounts),
         x if x == Ix::Delegate as u64 => delegate(program_id, accounts),
         x if x == Ix::Start as u64 => start(program_id, accounts),
@@ -64,6 +66,8 @@ pub fn process_instruction(
         x if x == Ix::Close as u64 => close(program_id, accounts),
         x if x == Ix::Settle as u64 => settle(program_id, accounts),
         x if x == Ix::Tick as u64 => tick(program_id, accounts),
+        x if x == Ix::Fund as u64 => fund(program_id, accounts, payload),
+        x if x == Ix::Withdraw as u64 => withdraw(program_id, accounts, payload),
         x if x == Ix::CallbackRandomness as u64 => {
             callback_randomness(program_id, accounts, payload)
         }

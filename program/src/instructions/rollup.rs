@@ -8,7 +8,7 @@ use ephemeral_rollups_pinocchio::{
 };
 use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
-use super::money::require_address;
+use super::money::{house_deposit, require_address};
 use super::{is_player, lobby_deadline, require_signer, Error};
 use crate::state::{load, store, MATCH_SEED};
 
@@ -23,7 +23,7 @@ const VALIDATORS: [Address; 2] = [
 ];
 
 pub fn delegate(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [payer, match_account, owner_program, buffer, record, metadata, system_program, _delegation_program, validator] =
+    let [payer, match_account, owner_program, buffer, record, metadata, system_program, _delegation_program, validator, house] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -47,6 +47,7 @@ pub fn delegate(program_id: &Address, accounts: &[AccountView]) -> ProgramResult
 
     let creator = *meta.creator();
     let match_id = meta.match_id.to_le_bytes();
+    let held = payer.lamports();
     DelegateAccountCpiBuilder::new(
         payer,
         match_account,
@@ -62,7 +63,11 @@ pub fn delegate(program_id: &Address, accounts: &[AccountView]) -> ProgramResult
     })
     .seeds(&[MATCH_SEED, creator.as_ref(), &match_id])
     .bump(meta.bump)
-    .invoke()
+    .invoke()?;
+
+    // The house pays what delegating cost, so a session never runs dry. Paying
+    // exactly that leaves nothing to farm.
+    house_deposit(program_id, house, payer, held.saturating_sub(payer.lamports()))
 }
 
 /// Commits a finished match to Solana, where it can be settled.

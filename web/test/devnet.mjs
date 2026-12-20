@@ -5,13 +5,13 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Keypair, LAMPORTS_PER_SOL, SystemProgram } from "@solana/web3.js";
 import { Client } from "../src/client.js";
-import { HOUSE, KEEP, PROGRAM, Phase, decode, vaultAddress } from "../src/protocol.js";
+import { HOUSE, KEEP, PROGRAM, Phase, decode, purseAddress, vaultAddress } from "../src/protocol.js";
 
 /** The house keeps at least this much so it can match the next stake. */
 const HOUSE_FLOOR = 0.2 * LAMPORTS_PER_SOL;
 const STAKE = 0.02 * LAMPORTS_PER_SOL;
-/** What the second player needs for one stake and its fees. */
-const RIVAL_FUNDS = 0.04 * LAMPORTS_PER_SOL;
+/** What the second player needs for one stake, its fees and its session. */
+const RIVAL_FUNDS = 0.06 * LAMPORTS_PER_SOL;
 /** A bot turn is a few seconds of pauses and two VRF answers. */
 const WAIT_MS = 45_000;
 /** A silent player has a turn limit of 60 seconds. */
@@ -28,15 +28,26 @@ const walletOf = (keypair) => ({
   },
 });
 const newClient = (keypair = funder) =>
-  new Client({ wallet: walletOf(keypair), session: Keypair.generate() });
+  new Client({ owner: walletOf(keypair), session: Keypair.generate() });
 const client = newClient();
 const sol = (lamports) => (lamports / LAMPORTS_PER_SOL).toFixed(4);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
 const transfer = (toPubkey, lamports) =>
-  client.onBase(SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey, lamports }));
+  client.send(client.base,
+    [SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey, lamports })], client.owner);
 
 if ((await client.base.getBalance(HOUSE)) < HOUSE_FLOOR) await transfer(HOUSE, HOUSE_FLOOR);
+
+/** Tops the purse up to one stake. */
+async function prepare(player) {
+  const missing = Math.max(0, STAKE - (await player.balance()));
+  if (missing || !(await player.ready())) await player.fund(missing);
+}
+
+async function report(player) {
+  console.log(`purse ${sol(await player.balance())}, session fees ${sol(await player.base.getBalance(player.session.publicKey))} SOL`);
+}
 
 /** Slots 4 and 5 are blank on a new die. */
 const move = {
@@ -91,17 +102,22 @@ async function paidByItself(match, timeout) {
 
 const scenarios = {
   async bot() {
+    await prepare(client);
+    await report(client);
     await client.create(STAKE, true);
     console.log("match", client.match.toBase58());
     await client.start();
     await play([client]);
     await paidByItself(client.match, WAIT_MS);
+    await report(client);
   },
 
   async friend() {
     const second = Keypair.generate();
     await transfer(second.publicKey, RIVAL_FUNDS);
     const rival = newClient(second);
+    await prepare(client);
+    await prepare(rival);
     await client.create(STAKE, false);
     console.log("match", client.match.toBase58());
     await rival.open(client.match.toBase58());
@@ -110,10 +126,15 @@ const scenarios = {
     await client.start();
     await play([client, rival]);
     await paidByItself(client.match, WAIT_MS);
+    await report(client);
+    await report(rival);
+    await rival.cashOut();
+    console.log(`rival cashed out, purse ${sol(await rival.balance())} SOL`);
     rival.forget();
   },
 
   async abandon() {
+    await prepare(client);
     await client.create(STAKE, true);
     const match = client.match;
     console.log("match", match.toBase58());
