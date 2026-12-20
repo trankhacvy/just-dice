@@ -1,6 +1,6 @@
 # Dice Duel v2: product
 
-Status: **draft, waiting for the owner**. Lines marked (proposed) are not agreed yet.
+Status: **approved by the owner** on 2026-12-20.
 
 ## What it is
 
@@ -23,15 +23,15 @@ Crypto users who play to earn tokens. They care about the money, a fair roll, an
 
 | Item | Rule |
 | --- | --- |
-| Stake | SOL. SKR later (proposed) |
+| Stake | SOL. SKR later |
 | Pot | Both stakes. The winner takes it, minus the fee |
-| Fee | 5% of the pot, only when someone wins (proposed) |
-| Match cost | Each player puts in 0.0015 SOL with the stake. It covers the rollup session, so nobody can drain the house with empty matches (proposed) |
+| Fee | 5% of the pot, only when someone wins |
+| Match cost | Each player puts in 0.0015 SOL with the stake. It covers the rollup session, so nobody can drain the house with empty matches |
 | Draw, cancel, refund | Stake back, no fee. The match cost comes back only if the match never moved to the rollup, or had to be rescued |
-| Practice | Free, offline against the bot. No wallet, no SOL (proposed) |
+| Practice | Free, offline against the bot. No wallet, no SOL |
 | Token | No project token. Season points only |
 
-Stakes are 0.05 or 0.1 SOL at launch (proposed). At 0.01 SOL the match cost would be 15% of the stake.
+Stakes are 0.05 or 0.1 SOL at launch. At 0.01 SOL the match cost would be 15% of the stake.
 
 ## Features
 
@@ -53,7 +53,7 @@ Stakes are 0.05 or 0.1 SOL at launch (proposed). At 0.01 SOL the match cost woul
 | Paid-entry tournaments | in | #22 |
 | Turn and challenge notifications | in | #15 |
 | SKR stakes and Genesis Token perks | in | #24 |
-| Staked matches against the bot | **removed** (proposed) | #7 |
+| Staked matches against the bot | **removed** | #7 |
 | Embedded demo money | **removed** | #8 |
 | Skins, cosmetics, project token, chat, teams | **out** | |
 | Google Play, Apple App Store | **out** | |
@@ -107,7 +107,7 @@ v2 is worth continuing when strangers come back on a second day and play staked 
 
 ## Owner decisions
 
-| # | Question | Proposal |
+| # | Question | Decision |
 | --- | --- | --- |
 | 1 | Stake token | SOL first, SKR later |
 | 2 | Fee | 5% of the pot |
