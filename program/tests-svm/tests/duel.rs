@@ -1,3 +1,4 @@
+use dice_duel_svm_tests::{load_delegation, DELEGATION};
 use magicsvm::{MagicSVM, TransactionTarget, TransactionTarget::*};
 use solana_address::{address, Address};
 use solana_clock::Clock;
@@ -10,7 +11,6 @@ use solana_transaction::Transaction;
 
 const VRF: Address = address!("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 const ER_QUEUE: Address = address!("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
-const DELEGATION: Address = address!("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
 const MAGIC: Address = address!("Magic11111111111111111111111111111111111111");
 const MAGIC_CONTEXT: Address = address!("MagicContext1111111111111111111111111111111");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
@@ -95,6 +95,7 @@ impl Duel {
 
     fn with_build(vs_bot: bool, build: Build) -> Self {
         let mut svm = MagicSVM::new();
+        load_delegation(&mut svm);
         let program = Address::new_unique();
         let dir = match build {
             Build::Test => "test-deploy",
@@ -878,4 +879,65 @@ fn the_match_never_signs_for_a_program_the_caller_picks() {
 
         assert!(error.contains("InvalidSeeds"), "{index}: {error}");
     }
+}
+
+/// The exit the delegation program offers a silent validator, driven by hand:
+/// signature checks are off, so the match "signs".
+#[test]
+fn the_delegation_program_rolls_a_silent_match_back() {
+    let mut duel = Duel::new(true);
+    let validator = duel.svm.validator_identity();
+    duel.delegate(validator).unwrap();
+    // magicsvm copies its rollup state onto Solana at a rollback. A dead validator cannot.
+    duel.svm.ephemeral_mut().set_account(duel.game, Default::default()).unwrap();
+    duel.svm.set_sigverify(false);
+
+    let (game, program) = (duel.game, duel.program);
+    let pda = |seed: &[u8]| Address::find_program_address(&[seed, game.as_ref()], &DELEGATION).0;
+    let payer = duel.seats[0].session.insecure_clone();
+    let request = vec![
+        AccountMeta::new(payer.pubkey(), true),
+        AccountMeta::new_readonly(game, true),
+        AccountMeta::new_readonly(program, false),
+        AccountMeta::new(pda(b"undelegation-request"), false),
+        AccountMeta::new_readonly(pda(b"delegation"), false),
+        AccountMeta::new(pda(b"delegation-metadata"), false),
+        AccountMeta::new_readonly(SYSTEM, false),
+    ];
+    let rollback = vec![
+        AccountMeta::new(game, true),
+        AccountMeta::new_readonly(program, false),
+        AccountMeta::new(pda(b"undelegation-request"), false),
+        AccountMeta::new(pda(b"delegation"), false),
+        AccountMeta::new(pda(b"delegation-metadata"), false),
+        AccountMeta::new(payer.pubkey(), false),
+        AccountMeta::new(pda(b"state-diff"), false),
+        AccountMeta::new(pda(b"commit-state-record"), false),
+        AccountMeta::new(validator, false),
+    ];
+    let send = |duel: &mut Duel, ix: u64, accounts: &[AccountMeta]| {
+        let instruction = Instruction {
+            program_id: DELEGATION,
+            accounts: accounts.to_vec(),
+            data: ix.to_le_bytes().to_vec(),
+        };
+        let message = Message::new(&[instruction], Some(&payer.pubkey()));
+        let mut tx = Transaction::new_unsigned(message);
+        tx.partial_sign(&[&payer], duel.svm.latest_blockhash());
+        let result = duel.svm.send_transaction(tx);
+        duel.svm.expire_blockhash();
+        result.map(|_| ()).map_err(|failed| format!("{:?}", failed.err))
+    };
+
+    send(&mut duel, 26, &request).unwrap();
+    assert!(send(&mut duel, 27, &rollback).is_err(), "rolled back early");
+
+    let mut clock = duel.svm.get_sysvar::<Clock>();
+    clock.slot += 9000;
+    duel.svm.set_sysvar(&clock);
+    send(&mut duel, 27, &rollback).unwrap();
+
+    let account = duel.svm.get_account(&game).unwrap();
+    assert_eq!(account.owner, program);
+    assert!(account.data.is_empty());
 }

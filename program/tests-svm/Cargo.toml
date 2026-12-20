@@ -6,9 +6,12 @@ publish = false
 
 [workspace]
 
-[dev-dependencies]
+[dependencies]
 magicsvm = "0.3.1"
 solana-address = "~2.6.1"
+solana-sha256-hasher = { version = "3.1.0", features = ["sha2"] }
+
+[dev-dependencies]
 solana-clock = "3"
 solana-instruction = { version = "~3.4.0", features = ["bincode"] }
 solana-keypair = "3.1.2"

@@ -2,6 +2,7 @@ build/
 target/
 node_modules/
 program/keys/
+program/tests-svm/fixtures/
 web/demo-bank.json
 .audit/
 .claude/worktrees/

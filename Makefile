@@ -4,6 +4,9 @@ HOST_ENV := CC=/usr/bin/clang SDKROOT=$$(xcrun --show-sdk-path)
 SBF := cargo build-sbf --tools-version v1.54 --arch v3
 # Only this build takes the test validator. It never lands in target/deploy.
 TEST_SO_DIR := target/test-deploy
+# The delegation program devnet runs, for the svm tests. Not in git.
+DELEGATION_ID := DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh
+DELEGATION_SO := program/tests-svm/fixtures/delegation.so
 LOG := build/check.log
 
 .PHONY: build run test check devnet
@@ -14,7 +17,7 @@ build:
 run:
 	python3 -m http.server $(PORT) --bind 127.0.0.1 -d build/web
 
-test:
+test: $(DELEGATION_SO)
 	cd program && env $(HOST_ENV) cargo test --workspace
 # cargo-build-sbf keeps an output that looks newer, even another build's.
 	rm -f program/target/deploy/dice_duel.so program/$(TEST_SO_DIR)/dice_duel.so
@@ -31,3 +34,7 @@ check: test
 
 devnet:
 	cd web && node test/devnet.mjs bot && node test/devnet.mjs friend
+
+$(DELEGATION_SO):
+	@mkdir -p $(dir $@)
+	solana program dump -u https://rpc.magicblock.app/devnet $(DELEGATION_ID) $@
