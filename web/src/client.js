@@ -7,6 +7,8 @@ import { Ix, Phase, WAITING } from "./protocol.js";
 const TIMEOUT_MS = 30_000;
 const BASE_POLL_MS = 400;
 const ER_POLL_MS = 30;
+/** Read the account if no push arrives for this long. */
+const PUSH_WAIT_MS = 600;
 
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
@@ -44,6 +46,10 @@ export class Client {
   }
 
   forget() {
+    this.unsubscribe();
+    // Slots of the two chains are unrelated, so each has its own high-water mark.
+    this.slots = { base: 0, er: 0 };
+    this.wakers = [];
     this.match = null;
     this.state = null;
     this.raw = null;
@@ -54,27 +60,65 @@ export class Client {
 
   async open(address) {
     this.forget();
-    this.match = new PublicKey(address);
+    this.follow(new PublicKey(address));
     return this.refresh();
+  }
+
+  /** Both chains push the account: Solana covers the lobby and payout, the rollup the match. */
+  follow(match) {
+    this.match = match;
+    this.subscriptions = ["base", "er"].map((chain) => {
+      const connection = this[chain];
+      const id = connection.onAccountChange(
+        match,
+        (info, { slot }) => this.receive(chain, info, slot),
+        { commitment: "processed" },
+      );
+      return [connection, id];
+    });
+  }
+
+  unsubscribe() {
+    for (const [connection, id] of this.subscriptions ?? []) {
+      connection.removeAccountChangeListener(id).catch(() => {});
+    }
+    this.subscriptions = [];
+  }
+
+  /** One account update, pushed or read. Older slots are dropped. */
+  receive(chain, info, slot) {
+    if (slot < this.slots[chain]) return;
+    this.slots[chain] = slot;
+
+    if (chain === "base") {
+      this.delegated = info.owner.equals(program.DELEGATION);
+      // While delegated, the copy on Solana is stale.
+      if (!this.delegated) this.load(info.data);
+    } else if (this.delegated && info.owner.equals(program.PROGRAM)) {
+      this.load(info.data);
+    }
+    this.wakers.splice(0).forEach((wake) => wake(true));
+  }
+
+  /** Resolves true on the next update, false if none came in time. */
+  nextUpdate(ms) {
+    return new Promise((done) => {
+      this.wakers.push(done);
+      setTimeout(() => done(false), ms);
+    });
+  }
+
+  async read(chain) {
+    const match = this.match;
+    const { value, context } = await this[chain].getAccountInfoAndContext(match, "processed");
+    if (value && match === this.match) this.receive(chain, value, context.slot);
   }
 
   /** Reads the match from wherever it lives now. */
   async refresh() {
     if (!this.match) return null;
-    const match = this.match;
-    const onBase = await this.base.getAccountInfo(match, "processed");
-    if (!onBase) return this.state;
-
-    this.delegated = onBase.owner.equals(program.DELEGATION);
-    const info = this.delegated ? await this.er.getAccountInfo(match, "processed") : onBase;
-    if (info && match === this.match) this.load(info.data);
-    return this.state;
-  }
-
-  /** The cheap read for a delegated match. */
-  async peek() {
-    const info = await this.er.getAccountInfo(this.match, "processed");
-    if (info) this.load(info.data);
+    await this.read("base");
+    if (this.delegated) await this.read("er");
     return this.state;
   }
 
@@ -127,8 +171,8 @@ export class Client {
   async until(check, label) {
     const start = Date.now();
     while (Date.now() - start < TIMEOUT_MS) {
-      if (await check()) return this.state;
-      await pause(ER_POLL_MS);
+      if (this.state && check()) return this.state;
+      if (!(await this.nextUpdate(PUSH_WAIT_MS))) await this.refresh();
     }
     throw new Error(`Timed out: ${label}`);
   }
@@ -145,8 +189,9 @@ export class Client {
 
     await this.onBase(...instructions);
     this.forget();
-    this.match = match;
-    return this.until(async () => (await this.refresh()) && this.delegated === vsBot, "new match");
+    this.follow(match);
+    await this.refresh();
+    return this.until(() => this.delegated === vsBot, "new match");
   }
 
   async join() {
@@ -155,25 +200,27 @@ export class Client {
       program.join(wallet, this.match, this.session.publicKey),
       program.delegate(wallet, this.match),
     );
-    return this.until(async () => (await this.refresh()) && this.delegated, "joining");
+    await this.refresh();
+    return this.until(() => this.delegated, "joining");
   }
 
   async cancel() {
     await this.onBase(program.cancel(this.wallet.publicKey, this.match, this.state));
-    return this.until(async () => (await this.refresh()).phase === Phase.FINISHED, "refund");
+    return this.until(() => this.state.phase === Phase.FINISHED, "refund");
   }
 
   async move(ix, data) {
     const before = this.raw;
     await this.onRollup(program.move(ix, this.session.publicKey, this.match, data));
-    return this.until(async () => (await this.peek()) && !this.raw.equals(before), "move");
+    return this.until(() => !this.raw.equals(before), "move");
   }
 
   async draw(ix, data) {
     const start = Date.now();
+    const before = this.raw;
     await this.onRollup(program.draw(ix, this.session.publicKey, this.match, data));
     const state = await this.until(
-      async () => !WAITING.includes((await this.peek()).phase), "randomness");
+      () => !this.raw.equals(before) && !WAITING.includes(this.state.phase), "randomness");
     this.vrfMs = Date.now() - start;
     return state;
   }
@@ -203,13 +250,13 @@ export class Client {
     const instruction = program.claimTimeout(this.match);
     if (this.delegated) await this.onRollup(instruction);
     else await this.onBase(instruction);
-    return this.until(async () => (await this.refresh()).phase === Phase.FINISHED, "timeout");
+    return this.until(() => this.state.phase === Phase.FINISHED, "timeout");
   }
 
   /** Brings a finished match back to Solana. */
   async close() {
     await this.onRollup(program.close(this.session.publicKey, this.match));
-    return this.until(async () => (await this.refresh()) && !this.delegated, "commit to Solana");
+    return this.until(() => !this.delegated, "commit to Solana");
   }
 
   /** Pays the vault out, closing first if the match is still on the rollup. */
@@ -220,7 +267,7 @@ export class Client {
 
     const pay = async () => {
       this.payout = await this.onBase(program.settle(this.match, this.state));
-      await this.until(async () => (await this.refresh()).settled, "payout");
+      await this.until(() => this.state.settled, "payout");
     };
     await this.tolerate(pay, () => this.state.settled);
     return this.state;

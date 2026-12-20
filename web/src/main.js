@@ -4,13 +4,15 @@ import { Client } from "./client.js";
 import { FakeClient } from "./fake.js";
 import { Phase, STALL_SECONDS, WAITING } from "./protocol.js";
 
-const REFRESH_MS = 350;
 const BALANCE_MS = 4000;
 const AIRDROP_LAMPORTS = 0.5 * LAMPORTS_PER_SOL;
 const FAUCET_URL = "https://faucet.solana.com";
 
 // ?player=2 tách khoá, để thử hai người chơi trên cùng một trình duyệt.
 const params = new URLSearchParams(location.search);
+// Chain thật đẩy thay đổi qua WebSocket, đọc định kỳ chỉ để dự phòng.
+// Chain giả cần gọi đều vì đối thủ giả đi lượt trong refresh().
+const REFRESH_MS = params.has("fake") ? 350 : 3000;
 const fake = params.has("fake");
 const slot = (fake ? "fake-" : "") + (params.get("player") ?? "1");
 const storageKey = (name) => `dice-duel-${name}-${slot}`;

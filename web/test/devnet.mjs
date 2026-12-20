@@ -35,6 +35,18 @@ const startBalance = await client.base.getBalance(wallet.publicKey);
 await client.create(stake, true);
 console.log("match", client.match.toBase58(), "pot", sol(await client.base.getBalance(vaultAddress(client.match))), "SOL");
 
+// A second client only listens: how late does the other player see a move?
+const rival = new Client({ wallet, session: Keypair.generate() });
+await rival.open(client.match.toBase58());
+const delays = [];
+const seen = async () => {
+  const start = performance.now();
+  while (!rival.raw?.equals(client.raw)) {
+    if (!(await rival.nextUpdate(3000))) throw new Error("no push from the rollup");
+  }
+  delays.push(Math.round(performance.now() - start));
+};
+
 let state = await client.start();
 while (state.phase === Phase.DRAFT) {
   // Slots 4 and 5 are blank on a new die; on the bot's turn the program chooses.
@@ -48,6 +60,7 @@ while (state.phase === Phase.TURN_START) {
   await client.roll();
   latencies.push(client.vrfMs);
   state = await client.commit(KEEP);
+  await seen();
   latencies.push(client.vrfMs);
   console.log(`turn ${latencies.length / 2} (${who}): ${hp(state)}`);
 }
@@ -57,4 +70,9 @@ const result = [null, "you win", "bot wins", "draw"][state.outcome];
 latencies.sort((a, b) => a - b);
 console.log(`${result}. wallet change ${sol((await client.base.getBalance(wallet.publicKey)) - startBalance)} SOL (fees and match rent included)`);
 console.log(`payout https://explorer.solana.com/tx/${client.payout}?cluster=devnet`);
+delays.sort((a, b) => a - b);
+console.log(`rival sees a turn after the mover: median ${delays[delays.length >> 1]} ms, max ${delays.at(-1)} ms`);
+// Open sockets would keep Node running.
+rival.forget();
+client.forget();
 console.log(`VRF moves: median ${latencies[latencies.length >> 1]} ms, max ${latencies.at(-1)} ms`);
