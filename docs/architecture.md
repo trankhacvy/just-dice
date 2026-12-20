@@ -1,6 +1,6 @@
 # Dice Duel v2: architecture
 
-Status: **draft, waiting for the owner**. It builds on [product.md](product.md) and its proposals.
+Status: **approved by the owner** on 2026-12-20. It builds on [product.md](product.md).
 
 Sections marked **today** describe the code on this branch. Sections marked **v2** are the design.
 
