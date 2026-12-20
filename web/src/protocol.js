@@ -102,8 +102,8 @@ export function delegate(wallet, match) {
   return build(Ix.DELEGATE, [
     meta(wallet, true, true), meta(match, true), meta(PROGRAM),
     meta(find([Buffer.from("buffer"), bytes]), true),
-    meta(find([Buffer.from("delegation"), bytes], DELEGATION), true),
-    meta(find([Buffer.from("delegation-metadata"), bytes], DELEGATION), true),
+    meta(delegationAddress("delegation", match), true),
+    meta(delegationAddress("delegation-metadata", match), true),
     meta(SystemProgram.programId), meta(DELEGATION), meta(VALIDATOR), meta(HOUSE, true),
   ]);
 }

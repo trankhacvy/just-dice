@@ -1143,12 +1143,19 @@ fn only_a_player_can_delegate_and_only_with_the_real_house() {
         .unwrap_err();
     assert!(error.contains("Custom(2)"), "{error}");
 
-    // 3 the buffer, 9 the house.
-    for index in [3, 9] {
+    // 2 the owner program, 3 the buffer, 9 the house.
+    for index in [2, 3, 9] {
         let mut accounts = duel.delegate_accounts(validator);
         accounts[index].pubkey = Address::new_unique();
         let error = duel.session_send(0, DELEGATE, &[], accounts).unwrap_err();
         assert!(error.contains("InvalidSeeds"), "{index}: {error}");
+    }
+    // The delegation program checks its record and metadata.
+    for index in [4, 5] {
+        let mut accounts = duel.delegate_accounts(validator);
+        accounts[index].pubkey = Address::new_unique();
+        let sent = duel.session_send(0, DELEGATE, &[], accounts);
+        assert!(sent.is_err(), "{index}");
     }
 
     assert_eq!(duel.balance(&duel.house), held);
