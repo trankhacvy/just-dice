@@ -7,11 +7,7 @@ use dice_duel_rules::{bot_pick, bot_reroll, Phase};
 use ephemeral_rollups_pinocchio::intent_bundle::{
     ActionArgs, CallHandler, MagicIntentBundleBuilder, ShortAccountMeta,
 };
-use pinocchio::{
-    cpi::Signer,
-    error::ProgramError,
-    AccountView, Address, ProgramResult,
-};
+use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 
 use super::money::{find_vault, second_wallet};
 use super::play::Vrf;

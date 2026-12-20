@@ -4,6 +4,7 @@ mod lobby;
 mod money;
 mod play;
 mod purse;
+mod rescue;
 mod rollup;
 mod tick;
 
@@ -11,6 +12,7 @@ pub use lobby::{cancel, create, join};
 pub use money::settle;
 pub use play::{callback_randomness, claim_timeout, commit, pick, retry, roll, start};
 pub use purse::{fund, withdraw};
+pub use rescue::{request_rescue, rescue};
 pub use rollup::{callback_undelegate, close, delegate};
 pub use tick::tick;
 

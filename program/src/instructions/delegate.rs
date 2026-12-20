@@ -48,7 +48,12 @@ pub(super) fn delegate_as_house(
 
     // The delegation program takes the data back from a buffer of the owner
     // program, and the account itself has to arrive empty.
-    create_owned(program_id, buffer, MATCH_LEN, &[Signer::from(&buffer_seeds)])?;
+    create_owned(
+        program_id,
+        buffer,
+        MATCH_LEN,
+        &[Signer::from(&buffer_seeds)],
+    )?;
     {
         let mut data = match_account.try_borrow_mut()?;
         buffer.try_borrow_mut()?.copy_from_slice(&data);

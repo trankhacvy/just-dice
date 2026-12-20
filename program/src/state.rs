@@ -1,6 +1,7 @@
 //! Account layout and its mapping to the rules' `Game`.
 
 use dice_duel_rules::{Face, Fighter, Game, Outcome, Phase, Seat, Step, DICE, MAX_STEPS, SLOTS};
+use ephemeral_rollups_pinocchio::consts::DELEGATION_PROGRAM_ID;
 use pinocchio::{error::ProgramError, AccountView, Address};
 use wheels::{
     fixed_offset_layout,
@@ -143,7 +144,24 @@ pub const MATCH_LEN: usize = Match::DATA_LEN;
 
 /// Reads a match owned by this program.
 pub fn load(program_id: &Address, account: &AccountView) -> Result<(Game, Meta), ProgramError> {
-    if !account.owned_by(program_id) || account.data_len() != MATCH_LEN {
+    if !account.owned_by(program_id) {
+        return Err(ProgramError::InvalidAccountOwner);
+    }
+    decode(account)
+}
+
+/// Reads a match the delegation program holds, as Solana last saw it. Any program
+/// can delegate look-alike data, so the caller must also have the account sign
+/// with the match seeds, which only this program's own match can.
+pub fn load_delegated(account: &AccountView) -> Result<(Game, Meta), ProgramError> {
+    if !account.owned_by(&DELEGATION_PROGRAM_ID) {
+        return Err(ProgramError::InvalidAccountOwner);
+    }
+    decode(account)
+}
+
+fn decode(account: &AccountView) -> Result<(Game, Meta), ProgramError> {
+    if account.data_len() != MATCH_LEN {
         return Err(ProgramError::InvalidAccountOwner);
     }
 

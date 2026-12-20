@@ -2,9 +2,7 @@
 
 use ephemeral_rollups_pinocchio::crank::{CrankInstruction, ScheduleCrankCpi};
 use pinocchio::{
-    cpi::Signer,
-    instruction::InstructionAccount,
-    AccountView, Address, ProgramResult,
+    cpi::Signer, instruction::InstructionAccount, AccountView, Address, ProgramResult,
 };
 
 use crate::instructions::money::require_address;

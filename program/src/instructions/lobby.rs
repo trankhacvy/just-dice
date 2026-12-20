@@ -57,7 +57,12 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         Seed::from(match_id),
         Seed::from(&bump_seed),
     ];
-    create_owned(program_id, match_account, MATCH_LEN, &[Signer::from(&seeds)])?;
+    create_owned(
+        program_id,
+        match_account,
+        MATCH_LEN,
+        &[Signer::from(&seeds)],
+    )?;
 
     if vs_bot != 0 {
         house_deposit(program_id, house, vault, stake)?;

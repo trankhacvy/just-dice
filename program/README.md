@@ -46,6 +46,10 @@ Data starts with a u64 LE tag. Account order is in `src/instructions`.
 | 10 | close | |
 | 11 | settle | |
 | 13 | tick | |
+| 14 | fund | session key |
+| 15 | withdraw | lamports u64 |
+| 16 | request_rescue | |
+| 17 | rescue | |
 
 12 is the VRF callback.
 
