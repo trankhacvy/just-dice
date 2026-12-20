@@ -1,0 +1,31 @@
+name: Task
+description: A bug, feature, or improvement, in the template agents build from.
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal
+      description: What is wrong or missing, and why it matters. 1-2 lines.
+    validations:
+      required: true
+  - type: textarea
+    id: done-when
+    attributes:
+      label: Done when
+      description: Checks someone can run. A browser screen state, a command and its output, or a test name.
+      value: "- [ ] "
+    validations:
+      required: true
+  - type: textarea
+    id: out-of-scope
+    attributes:
+      label: Out of scope
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Files, PRs, screenshots, related issues.
+  - type: textarea
+    id: open-questions
+    attributes:
+      label: Open questions

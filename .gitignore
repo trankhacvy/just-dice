@@ -3,3 +3,7 @@ target/
 node_modules/
 program/keys/
 web/demo-bank.json
+.audit/
+.claude/worktrees/
+.claude/settings.local.json
+.DS_Store
