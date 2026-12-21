@@ -8,11 +8,6 @@ import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 const BALANCE_MS = 4000;
 /** Offer to collect by hand once the crank is this late. */
 const PAYOUT_LATE_MS = 8000;
-/** What a demo player gets each time. */
-const DEMO_LAMPORTS = 0.2 * LAMPORTS_PER_SOL;
-/** A demo purse this full gets no more. */
-const DEMO_ENOUGH = 0.4 * LAMPORTS_PER_SOL;
-const FAUCET_URL = "https://faucet.solana.com";
 /** How long a reload waits for the remembered extension to register. */
 const WALLET_WAIT_MS = 1500;
 
@@ -50,13 +45,7 @@ const practice = new FakeClient(params);
 /** What the match actions talk to: the chain, or the practice match while one is on. */
 let client = chain;
 
-// Ví tiền cho người chơi thử. Build nhúng khoá này; thiếu thì xin faucet devnet.
-const bank =
-  typeof DEMO_BANK_KEY !== "undefined" && DEMO_BANK_KEY
-    ? Keypair.fromSecretKey(Uint8Array.from(DEMO_BANK_KEY))
-    : null;
-
-/** "" là chưa đăng nhập, "demo" hoặc "wallet". */
+/** "" là chưa đăng nhập, hoặc "wallet". */
 let mode = "";
 let walletName = "";
 let ready = false;
@@ -88,27 +77,6 @@ async function useAccount(next, owner) {
   ready = false;
   await resume();
   await refreshBalance();
-}
-
-async function grant() {
-  const full = balance >= DEMO_ENOUGH;
-  if (full && ready) throw new Error("You have plenty for now");
-
-  // Đủ xu mà hết phí mạng thì chỉ nạp phí.
-  if (bank || fake) await chain.fund(full ? 0 : DEMO_LAMPORTS, bank ?? true);
-  else {
-    await chain.airdrop(DEMO_LAMPORTS * 2).catch(() => {
-      throw new Error("The demo is out of coins. Try again later");
-    });
-    await chain.fund(DEMO_LAMPORTS);
-  }
-  await refreshBalance();
-}
-
-async function playDemo() {
-  const owner = fake ? { publicKey: Keypair.generate().publicKey } : burner;
-  await useAccount("demo", owner);
-  if (!ready || balance === 0) await grant();
 }
 
 // Chain giả đóng vai Phantom, không cần cài gì.
@@ -183,8 +151,6 @@ const paying = (step) => async (...args) => {
 const lamports = (sol) => Math.round(sol * LAMPORTS_PER_SOL);
 
 const actions = {
-  demo: { label: "Setting up", run: playDemo },
-  more: { label: "Setting up", run: grant },
   signin: { label: "Check Phantom", run: (name) => signIn(name) },
   account: { label: "Switching account", run: (owner) => useAccount("wallet", owner) },
   logout: { label: "Logging out", run: logOut },
@@ -298,8 +264,6 @@ async function watchBalance() {
 async function restore() {
   const saved = localStorage.getItem(storageKey("account"));
   const name = localStorage.getItem(storageKey("wallet"));
-  if (saved === "demo" && !fake) return useAccount("demo", burner);
-
   if (saved === "wallet" && name && !fake && (await waitForWallet(name, WALLET_WAIT_MS))) {
     // Ví đã rút quyền thì coi như chưa đăng nhập.
     await signIn(name, { silent: true }).catch((failure) => console.warn(failure));

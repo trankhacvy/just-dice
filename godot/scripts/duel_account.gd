@@ -1,6 +1,6 @@
 class_name DuelAccount
 extends RefCounted
-## Bảng tài khoản: đăng nhập, nạp, rút, chơi thử.
+## Bảng tài khoản: đăng nhập, nạp, rút.
 
 enum View { MAIN, ADD, CASH_OUT }
 
@@ -18,9 +18,6 @@ static func build(card: Control, duel: Control) -> void:
 	var account: Dictionary = duel.snap.account
 	if account.mode == "":
 		_welcome(card, duel)
-		return
-	if account.mode == "demo":
-		_demo(card, duel)
 		return
 
 	match view:
@@ -49,10 +46,9 @@ static func _title(card: Control, text: String) -> void:
 
 
 static func _welcome(card: Control, duel: Control) -> void:
-	_title(card, "Start playing")
-	duel._action(card, load(GREEN), Rect2(90, 250, 500, 150), "TRY THE DEMO", 52, func(): duel._run("demo"))
+	_title(card, "Log in to play for SOL")
 	var wallet := _wallet_name(duel)
-	duel._action(card, load(BLUE), Rect2(90, 450, 500, 150), "USE " + wallet.to_upper(), 52, func():
+	duel._action(card, load(BLUE), Rect2(90, 350, 500, 150), "USE " + wallet.to_upper(), 52, func():
 		if duel.snap.wallets.is_empty():
 			duel._js("open", PHANTOM_URL)
 			return
@@ -124,13 +120,6 @@ static func _cash_out(card: Control, duel: Control) -> void:
 		view = View.MAIN
 		duel._run("cashout"))
 	DuelUi.link(card, "Back", Rect2(190, 610, 300, 60), func(): view = View.MAIN)
-
-
-static func _demo(card: Control, duel: Control) -> void:
-	_title(card, "Demo player")
-	_coins(card, duel.snap.wallet.sol, 220)
-	duel._action(card, load(GREEN), Rect2(140, 400, 400, 140), "GET MORE", 52, func(): duel._run("more"))
-	DuelUi.link(card, "Leave demo", Rect2(190, 590, 300, 60), func(): duel._run("logout"))
 
 
 static func _short(address: String) -> String:

@@ -81,15 +81,13 @@ export class FakeClient {
     return this.purses.has(this.key);
   }
 
-  async fund(lamports, bank) {
-    await pause(bank ? TX_MS : APPROVE_MS);
+  async fund(lamports) {
+    await pause(APPROVE_MS);
     const held = await this.pocket();
-    if (!bank && lamports > held) throw new Error("Not enough SOL in Phantom");
-    if (!bank) this.pockets.set(this.key, held - lamports);
+    if (lamports > held) throw new Error("Not enough SOL in Phantom");
+    this.pockets.set(this.key, held - lamports);
     this.lamports += this.broke ? 0 : lamports;
   }
-
-  async airdrop() {}
 
   async cashOut() {
     await pause(APPROVE_MS);

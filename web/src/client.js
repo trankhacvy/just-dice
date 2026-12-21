@@ -13,8 +13,6 @@ const PUSH_WAIT_MS = 600;
 const PAYOUT_WAIT_MS = 8_000;
 /** A crank that has not acted for this long has stopped. */
 const STALLED_MS = 12_000;
-/** Left on a demo owner so it can pay its own fees and purse rent. */
-const DEMO_SPARE = 3_000_000;
 
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
@@ -73,9 +71,9 @@ export class Client {
 
   /**
    * One approval: allows this session, moves lamports into the purse and tops up
-   * its fees. `bank` is a keypair that first gives a demo owner the money.
+   * its fees.
    */
-  async fund(lamports, bank) {
+  async fund(lamports) {
     const owner = this.owner.publicKey;
     const session = this.session.publicKey;
     const transfer = (from, toPubkey, amount) =>
@@ -87,21 +85,7 @@ export class Client {
     if (lamports > 0) instructions.push(transfer(owner, this.purse, lamports));
     if (gas > 0) instructions.push(transfer(owner, session, gas));
 
-    if (!bank) return this.send(this.base, instructions, this.owner);
-
-    instructions.unshift(transfer(bank.publicKey, owner, lamports + gas + DEMO_SPARE));
-    return this.send(this.base, instructions, {
-      publicKey: bank.publicKey,
-      sign: async (transaction) => {
-        transaction.partialSign(bank);
-        return this.owner.sign(transaction);
-      },
-    });
-  }
-
-  async airdrop(lamports) {
-    const signature = await this.base.requestAirdrop(this.owner.publicKey, lamports);
-    await this.base.confirmTransaction(signature, "confirmed");
+    return this.send(this.base, instructions, this.owner);
   }
 
   async cashOut() {
