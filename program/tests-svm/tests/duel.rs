@@ -73,7 +73,6 @@ const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 /// Ephemeral slots in one second.
 const SLOTS_PER_SECOND: u64 = 20;
 /// Magic program `CancelTask`.
-const CANCEL_TASK: u32 = 7;
 
 const DEVNET_VALIDATOR: Address = address!("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
 
@@ -85,7 +84,6 @@ const PHASE: usize = 0;
 const OUTCOME: usize = 1;
 const TURN: usize = 2;
 const SETTLED: usize = 28;
-const PICKS_MADE: usize = 5;
 const ENDS_AT: usize = 230;
 const POOL: usize = 6;
 
@@ -116,7 +114,6 @@ struct Duel {
     svm: MagicSVM,
     program: Address,
     seats: [Seat; 2],
-    vs_bot: bool,
     game: Address,
     vault: Address,
     house: Address,
@@ -125,11 +122,11 @@ struct Duel {
 type Sent = Result<(), String>;
 
 impl Duel {
-    fn new(vs_bot: bool) -> Self {
-        Self::with_build(vs_bot, Build::Test)
+    fn new() -> Self {
+        Self::with_build(Build::Test)
     }
 
-    fn with_build(vs_bot: bool, build: Build) -> Self {
+    fn with_build(build: Build) -> Self {
         let mut svm = MagicSVM::new();
         load_delegation(&mut svm);
         let program = Address::new_unique();
@@ -175,7 +172,6 @@ impl Duel {
             svm,
             program,
             seats,
-            vs_bot,
             game,
             vault,
             house,
@@ -210,6 +206,10 @@ impl Duel {
 
     /// The match of seat 0 with this id, staked by `signer`'s session.
     fn create(&mut self, signer: usize, id: u64) -> Sent {
+        self.create_as(signer, id, 0)
+    }
+
+    fn create_as(&mut self, signer: usize, id: u64, vs_bot: u8) -> Sent {
         let purse = self.seats[0].purse;
         let game = Address::find_program_address(
             &[b"match", purse.as_ref(), &id.to_le_bytes()],
@@ -220,7 +220,7 @@ impl Duel {
         let data = [
             &id.to_le_bytes()[..],
             &STAKE.to_le_bytes(),
-            &[self.vs_bot as u8],
+            &[vs_bot],
         ]
         .concat();
         let accounts = vec![
@@ -395,19 +395,11 @@ impl Duel {
         )
     }
 
-    /// Plays on until the given seat has the move. Seat 1 is the bot in a bot match.
+    /// Plays on until the given seat has the move.
     fn until_turn(&mut self, seat: u8) {
         while self.data(Ephemeral)[TURN] != seat {
-            if self.is_bot_turn() {
-                self.pass(1);
-                continue;
-            }
             self.pick();
         }
-    }
-
-    fn is_bot_turn(&self) -> bool {
-        self.vs_bot && self.data(Ephemeral)[TURN] == 1
     }
 
     fn tick(&mut self) -> Sent {
@@ -432,17 +424,15 @@ impl Duel {
         self.svm.get_account_for(target, &self.game).unwrap().data
     }
 
-    /// Who signs for the current turn. Nobody signs for the bot.
+    /// Who signs for the current turn.
     fn mover(&self) -> Keypair {
         let turn = self.data(Ephemeral)[TURN] as usize;
         self.seats[turn].session.insecure_clone()
     }
 
-    fn open(vs_bot: bool) -> Self {
-        let mut duel = Self::new(vs_bot);
-        if !vs_bot {
-            duel.join().unwrap();
-        }
+    fn open() -> Self {
+        let mut duel = Self::new();
+        duel.join().unwrap();
         let validator = duel.svm.validator_identity();
         duel.delegate(validator).unwrap();
         duel
@@ -462,15 +452,11 @@ impl Duel {
         self.act(&mover, PICK, &[index, 0, slot]).unwrap();
     }
 
-    /// Plays every human move. The crank plays the bot's.
+    /// Plays every move.
     fn play(&mut self) {
         self.start();
 
         while !self.settled() && self.data(Ephemeral)[PHASE] != FINISHED {
-            if self.is_bot_turn() {
-                self.pass(1);
-                continue;
-            }
             let mover = self.mover();
             match self.data(Ephemeral)[PHASE] {
                 DRAFT => self.pick(),
@@ -514,11 +500,7 @@ impl Duel {
     }
 
     fn second_wallet(&self) -> Address {
-        if self.vs_bot {
-            self.house
-        } else {
-            self.seats[1].purse
-        }
+        self.seats[1].purse
     }
 
     fn payout_accounts(&self) -> Vec<AccountMeta> {
@@ -696,8 +678,8 @@ impl Duel {
     }
 
     /// A match that stopped moving mid draft, with its validator gone.
-    fn stranded(vs_bot: bool) -> Self {
-        let mut duel = Self::open(vs_bot);
+    fn stranded() -> Self {
+        let mut duel = Self::open();
         duel.start();
         duel.until_turn(0);
         duel.pick();
@@ -723,8 +705,8 @@ impl Duel {
     }
 }
 
-fn play_to_the_payout(vs_bot: bool) {
-    let mut duel = Duel::open(vs_bot);
+fn play_to_the_payout() {
+    let mut duel = Duel::open();
     let before = duel.balances();
     duel.play();
 
@@ -735,20 +717,24 @@ fn play_to_the_payout(vs_bot: bool) {
 }
 
 #[test]
-fn a_bot_match_pays_out_without_the_player_closing_it() {
-    for _ in 0..3 {
-        play_to_the_payout(true);
-    }
+fn a_bot_match_cannot_be_staked() {
+    let mut duel = Duel::new();
+    let before = duel.balances();
+
+    let error = duel.create_as(0, 2, 1).unwrap_err();
+
+    assert!(error.contains("Custom(10)"), "{error}");
+    assert_eq!(duel.balances(), before);
 }
 
 #[test]
 fn a_match_between_two_players_pays_the_winner() {
-    play_to_the_payout(false);
+    play_to_the_payout();
 }
 
 #[test]
 fn a_finished_match_can_still_be_closed_and_settled_by_hand() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     let before = duel.balances();
     duel.start();
     // No slot passes, so the crank does not get to it first.
@@ -767,64 +753,21 @@ fn a_finished_match_can_still_be_closed_and_settled_by_hand() {
 
 #[test]
 fn a_silent_player_loses_without_anyone_calling() {
-    let mut duel = Duel::open(true);
+    let mut duel = Duel::open();
     let before = duel.balances();
     duel.start();
+    let silent = duel.data(Ephemeral)[TURN];
 
     duel.pass(90);
 
-    assert_eq!(duel.data(Base)[OUTCOME], WIN_B);
+    let winner = if silent == 0 { WIN_B } else { WIN_A };
+    assert_eq!(duel.data(Base)[OUTCOME], winner);
     duel.assert_paid_out(before);
 }
 
 #[test]
-fn the_player_cannot_move_for_the_bot() {
-    let mut duel = Duel::open(true);
-    duel.start();
-    if !duel.is_bot_turn() {
-        duel.pick();
-    }
-    let player = duel.seats[0].session.insecure_clone();
-
-    let error = duel.act(&player, PICK, &[0, 0, 3]).unwrap_err();
-
-    assert!(error.contains("Custom(2)"), "{error}");
-}
-
-#[test]
-fn a_late_bot_turn_is_still_moved_by_anyone() {
-    let mut duel = Duel::open(true);
-    duel.start();
-    if !duel.is_bot_turn() {
-        duel.pick();
-    }
-    duel.wait(120);
-
-    assert!(duel.timeout().unwrap_err().contains("Custom(4)"));
-    let picks = duel.data(Ephemeral)[PICKS_MADE];
-    duel.tick().unwrap();
-
-    assert_eq!(duel.data(Ephemeral)[PICKS_MADE], picks + 1);
-}
-
-/// Without a crank the stakes must still come out, and stalling must not pay.
-#[test]
-fn a_bot_nobody_moves_wins_in_the_end() {
-    let mut duel = Duel::open(true);
-    duel.start();
-    if !duel.is_bot_turn() {
-        duel.pick();
-    }
-    duel.wait(61 + 300);
-
-    duel.timeout().unwrap();
-
-    assert_eq!(duel.data(Ephemeral)[OUTCOME], WIN_B);
-}
-
-#[test]
 fn a_match_past_its_end_is_a_draw() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     let before = duel.balances();
     assert_eq!(duel.ends_at(), MATCH_SECONDS as u64);
     duel.start();
@@ -848,20 +791,8 @@ fn a_match_past_its_end_is_a_draw() {
 }
 
 #[test]
-fn a_tick_draws_a_bot_match_past_its_end_instead_of_moving_the_bot() {
-    let mut duel = Duel::open(true);
-    duel.start();
-    duel.until_turn(1);
-    duel.wait(MATCH_SECONDS + 1);
-
-    duel.tick().unwrap();
-
-    assert_eq!(duel.data(Ephemeral)[OUTCOME], DRAW);
-}
-
-#[test]
 fn a_late_oracle_answer_cannot_win_a_match_past_its_end() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     duel.start();
     while duel.data(Ephemeral)[PHASE] == DRAFT {
         duel.pick();
@@ -883,7 +814,7 @@ fn a_late_oracle_answer_cannot_win_a_match_past_its_end() {
 
 #[test]
 fn a_match_cannot_start_after_its_deadline() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     duel.wait(LOBBY_SECONDS + 1);
     let opener = duel.seats[0].session.insecure_clone();
 
@@ -894,7 +825,7 @@ fn a_match_cannot_start_after_its_deadline() {
 
 #[test]
 fn a_match_that_has_an_end_is_not_delegated_again() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     // As a match that came back from the rollup unstarted would look.
     let mut account = duel.svm.get_account(&duel.game).unwrap();
     account.data[ENDS_AT] = 1;
@@ -908,7 +839,7 @@ fn a_match_that_has_an_end_is_not_delegated_again() {
 
 #[test]
 fn a_tick_with_nothing_to_do_changes_nothing() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     duel.start();
     let before = duel.data(Ephemeral);
 
@@ -918,39 +849,8 @@ fn a_tick_with_nothing_to_do_changes_nothing() {
 }
 
 #[test]
-fn a_player_cannot_stop_the_crank() {
-    let mut duel = Duel::open(true);
-    duel.start();
-    if !duel.is_bot_turn() {
-        duel.pick();
-    }
-    let player = duel.seats[0].session.insecure_clone();
-    let cancel = Instruction {
-        program_id: MAGIC,
-        accounts: vec![
-            AccountMeta::new(player.pubkey(), true),
-            AccountMeta::new(MAGIC_CONTEXT, false),
-        ],
-        // The task id is the match id.
-        data: [&CANCEL_TASK.to_le_bytes()[..], &1i64.to_le_bytes()].concat(),
-    };
-    let message = Message::new(&[cancel], Some(&player.pubkey()));
-    let blockhash = duel.svm.latest_blockhash_for(Ephemeral);
-    let tx = Transaction::new(&[&player], message, blockhash);
-    let _ = duel.svm.send_transaction_to(Ephemeral, tx);
-
-    let picks = duel.data(Ephemeral)[PICKS_MADE];
-    duel.pass(5);
-
-    assert!(
-        duel.data(Ephemeral)[PICKS_MADE] > picks,
-        "the bot stopped moving"
-    );
-}
-
-#[test]
 fn only_the_player_whose_turn_it_is_can_move() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     duel.start();
     let turn = duel.data(Ephemeral)[TURN] as usize;
     let waiting = duel.seats[1 - turn].session.insecure_clone();
@@ -967,7 +867,7 @@ fn only_the_player_whose_turn_it_is_can_move() {
 
 #[test]
 fn nobody_can_fake_the_randomness() {
-    let mut duel = Duel::open(true);
+    let mut duel = Duel::open();
     let player = duel.seats[0].session.insecure_clone();
     let identity = Address::find_program_address(&[b"identity"], &duel.program).0;
     let accounts = vec![
@@ -988,7 +888,8 @@ fn nobody_can_fake_the_randomness() {
 /// The local validator's key is public: whoever holds it could commit any result.
 #[test]
 fn a_deployed_build_refuses_the_test_validator() {
-    let mut duel = Duel::with_build(true, Build::Deploy);
+    let mut duel = Duel::with_build(Build::Deploy);
+    duel.join().unwrap();
     let test_validator = duel.svm.validator_identity();
 
     let error = duel.delegate(test_validator).unwrap_err();
@@ -999,7 +900,8 @@ fn a_deployed_build_refuses_the_test_validator() {
 
 #[test]
 fn a_player_cannot_pick_who_runs_the_match() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
+    duel.join().unwrap();
 
     let error = duel.delegate(Address::new_unique()).unwrap_err();
 
@@ -1008,7 +910,7 @@ fn a_player_cannot_pick_who_runs_the_match() {
 
 #[test]
 fn cancelling_before_the_match_refunds_both_stakes() {
-    let mut duel = Duel::new(false);
+    let mut duel = Duel::new();
     duel.join().unwrap();
     let (a, b) = (duel.seats[0].purse, duel.seats[1].purse);
     let before = [duel.balance(&a), duel.balance(&b)];
@@ -1024,7 +926,7 @@ fn cancelling_before_the_match_refunds_both_stakes() {
 
 #[test]
 fn only_the_real_oracle_can_be_asked() {
-    let mut duel = Duel::open(true);
+    let mut duel = Duel::open();
     let player = duel.seats[0].session.insecure_clone();
 
     for (vrf, queue) in [(SYSTEM, ER_QUEUE), (VRF, Address::new_unique())] {
@@ -1041,7 +943,7 @@ fn only_the_real_oracle_can_be_asked() {
 
 #[test]
 fn a_silent_oracle_refunds_the_match_and_retries_do_not_postpone_it() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     let player = duel.seats[0].session.insecure_clone();
     duel.draw(&player, START, &[]).unwrap();
     while duel.data(Ephemeral)[PHASE] == DRAFT {
@@ -1070,7 +972,7 @@ fn a_silent_oracle_refunds_the_match_and_retries_do_not_postpone_it() {
 
 #[test]
 fn an_open_match_outlives_a_turn_timer() {
-    let mut duel = Duel::new(false);
+    let mut duel = Duel::new();
     duel.wait(61);
     let crank = duel.seats[1].wallet.insecure_clone();
     let accounts = [
@@ -1086,7 +988,7 @@ fn an_open_match_outlives_a_turn_timer() {
 
 #[test]
 fn sending_lamports_ahead_does_not_block_a_match() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     let purse = duel.seats[0].purse;
     let id = 2u64.to_le_bytes();
     let game = Address::find_program_address(&[b"match", purse.as_ref(), &id], &duel.program).0;
@@ -1097,7 +999,7 @@ fn sending_lamports_ahead_does_not_block_a_match() {
 
 #[test]
 fn a_player_pays_exactly_the_stake() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     let before = duel.balance(&duel.seats[0].purse);
 
     duel.create(0, 2).unwrap();
@@ -1107,7 +1009,8 @@ fn a_player_pays_exactly_the_stake() {
 
 #[test]
 fn the_house_pays_the_delegation_and_the_session_gains_nothing() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
+    duel.join().unwrap();
     let session = duel.seats[0].session.pubkey();
     let before = duel.balance(&session);
     let held = duel.balance(&duel.house);
@@ -1128,7 +1031,8 @@ fn the_house_pays_the_delegation_and_the_session_gains_nothing() {
 
 #[test]
 fn only_a_player_can_delegate_and_only_with_the_real_house() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
+    duel.join().unwrap();
     let validator = duel.svm.validator_identity();
     let held = duel.balance(&duel.house);
 
@@ -1163,7 +1067,7 @@ fn only_a_player_can_delegate_and_only_with_the_real_house() {
 
 #[test]
 fn only_the_owner_takes_money_out() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     let owner = duel.seats[0].wallet.pubkey();
     let (purse, held) = (duel.seats[0].purse, duel.balance(&duel.seats[0].purse));
 
@@ -1179,7 +1083,7 @@ fn only_the_owner_takes_money_out() {
 
 #[test]
 fn a_purse_keeps_its_rent() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     let held = duel.balance(&duel.seats[0].purse);
 
     let error = duel.withdraw(0, 0, held).unwrap_err();
@@ -1189,7 +1093,7 @@ fn a_purse_keeps_its_rent() {
 
 #[test]
 fn a_stranger_cannot_stake_from_a_purse() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
 
     let error = duel.create(1, 2).unwrap_err();
 
@@ -1198,7 +1102,7 @@ fn a_stranger_cannot_stake_from_a_purse() {
 
 #[test]
 fn only_the_owner_chooses_the_session() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     let session = duel.seats[1].session.pubkey();
 
     let error = duel.fund(1, 0, &session).unwrap_err();
@@ -1208,7 +1112,7 @@ fn only_the_owner_chooses_the_session() {
 
 #[test]
 fn a_replaced_session_can_no_longer_stake() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     duel.fund(0, 0, &Address::new_unique()).unwrap();
 
     let error = duel.create(0, 2).unwrap_err();
@@ -1218,7 +1122,7 @@ fn a_replaced_session_can_no_longer_stake() {
 
 #[test]
 fn a_purse_cannot_stake_more_than_it_holds() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     let held = duel.balance(&duel.seats[0].purse);
     // One match has already been staked from it.
     let rent = held - (DEPOSIT - STAKE);
@@ -1231,7 +1135,7 @@ fn a_purse_cannot_stake_more_than_it_holds() {
 
 #[test]
 fn the_match_never_signs_for_a_program_the_caller_picks() {
-    let mut duel = Duel::open(true);
+    let mut duel = Duel::open();
     let player = duel.seats[0].session.insecure_clone();
     // 7 to 9: magic context, magic program, this program.
     for index in 7..10 {
@@ -1250,47 +1154,40 @@ fn the_match_never_signs_for_a_program_the_caller_picks() {
 
 #[test]
 fn a_match_whose_validator_never_answers_gives_both_stakes_back() {
-    for vs_bot in [false, true] {
-        let mut duel = Duel::new(vs_bot);
-        if !vs_bot {
-            duel.join().unwrap();
-        }
+    let mut duel = Duel::new();
+    duel.join().unwrap();
         let before = duel.balances();
         let house = duel.balance(&duel.house);
-        let sessions = duel.seats.each_ref().map(|seat| seat.session.pubkey());
-        let validator = duel.svm.validator_identity();
-        duel.delegate(validator).unwrap();
-        duel.start();
-        let held = sessions.map(|session| duel.balance(&session));
-        duel.kill_validator();
+    let sessions = duel.seats.each_ref().map(|seat| seat.session.pubkey());
+    let validator = duel.svm.validator_identity();
+    duel.delegate(validator).unwrap();
+    duel.start();
+    let held = sessions.map(|session| duel.balance(&session));
+    duel.kill_validator();
 
-        duel.request_and_wait();
-        duel.rescue().unwrap();
+    duel.request_and_wait();
+    duel.rescue().unwrap();
 
-        let after = duel.balances();
-        assert_eq!(after[0] - before[0], STAKE, "{vs_bot}");
-        // The bot's stake was the house's, which also paid the delegation.
-        assert_eq!(after[1] - before[1], STAKE, "{vs_bot}");
-        assert_eq!(duel.balance(&duel.vault), 0);
-        if !vs_bot {
-            assert_eq!(duel.balance(&duel.house), house, "the house lost rent");
-        }
-        assert_eq!(sessions.map(|session| duel.balance(&session)), held);
-        for seed in [REQUEST, RECORD, METADATA] {
-            assert!(!duel.exists(&duel.dlp_pda(seed)));
-        }
-        let account = duel.svm.get_account(&duel.game).unwrap();
-        assert_eq!(account.owner, duel.program);
-        assert_eq!(account.data.len(), ENDS_AT + 8);
-        assert_eq!(account.data[PHASE], FINISHED);
-        assert_eq!(account.data[OUTCOME], DRAW);
-        assert_eq!(account.data[SETTLED], 1);
+    let after = duel.balances();
+    assert_eq!(after[0] - before[0], STAKE);
+    assert_eq!(after[1] - before[1], STAKE);
+    assert_eq!(duel.balance(&duel.vault), 0);
+    assert_eq!(duel.balance(&duel.house), house, "the house lost rent");
+    assert_eq!(sessions.map(|session| duel.balance(&session)), held);
+    for seed in [REQUEST, RECORD, METADATA] {
+        assert!(!duel.exists(&duel.dlp_pda(seed)));
     }
+    let account = duel.svm.get_account(&duel.game).unwrap();
+    assert_eq!(account.owner, duel.program);
+    assert_eq!(account.data.len(), ENDS_AT + 8);
+    assert_eq!(account.data[PHASE], FINISHED);
+    assert_eq!(account.data[OUTCOME], DRAW);
+    assert_eq!(account.data[SETTLED], 1);
 }
 
 #[test]
 fn a_rescued_match_pays_nothing_more() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     duel.request_and_wait();
     duel.rescue().unwrap();
     // As if someone had funded the vault again.
@@ -1311,7 +1208,7 @@ fn a_rescued_match_pays_nothing_more() {
 
 #[test]
 fn a_healthy_match_cannot_be_asked_back() {
-    let mut duel = Duel::open(false);
+    let mut duel = Duel::open();
     duel.start();
     let held = duel.balance(&duel.house);
 
@@ -1329,12 +1226,12 @@ fn a_healthy_match_cannot_be_asked_back() {
 
 #[test]
 fn only_a_delegated_match_with_an_end_can_be_asked_back() {
-    let mut duel = Duel::new(true);
+    let mut duel = Duel::new();
     duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
     let error = duel.request_rescue().unwrap_err();
     assert!(error.contains("InvalidAccountOwner"), "{error}");
 
-    let mut duel = Duel::open(true);
+    let mut duel = Duel::open();
     duel.kill_validator();
     let mut account = duel.svm.get_account(&duel.game).unwrap();
     account.data[ENDS_AT..ENDS_AT + 8].fill(0);
@@ -1348,7 +1245,7 @@ fn only_a_delegated_match_with_an_end_can_be_asked_back() {
 
 #[test]
 fn a_request_needs_the_real_accounts_and_a_match_of_this_program() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
     let held = duel.balance(&duel.house);
 
@@ -1380,7 +1277,7 @@ fn a_request_needs_the_real_accounts_and_a_match_of_this_program() {
 /// both exits need the match to sign.
 #[test]
 fn a_player_cannot_drive_the_delegation_program_directly() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     let player = duel.seats[0].session.pubkey();
     let request = vec![
         AccountMeta::new(player, true),
@@ -1413,7 +1310,7 @@ fn a_player_cannot_drive_the_delegation_program_directly() {
 
 #[test]
 fn a_rescue_waits_for_the_request_to_time_out() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
     let before = duel.balances();
     assert!(duel.rescue().is_err(), "rescued without a request");
@@ -1430,7 +1327,7 @@ fn a_rescue_waits_for_the_request_to_time_out() {
 
 #[test]
 fn a_rescue_pays_nobody_else() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     duel.request_and_wait();
     let before = duel.balances();
     let thief = Address::new_unique();
@@ -1471,7 +1368,7 @@ fn a_rescue_pays_nobody_else() {
 
 #[test]
 fn a_rescue_pays_a_result_solana_already_holds() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     duel.commit_result(WIN_B);
     duel.finalize_commit();
     assert_eq!(duel.svm.get_account(&duel.game).unwrap().owner, DELEGATION);
@@ -1486,7 +1383,7 @@ fn a_rescue_pays_a_result_solana_already_holds() {
 
 #[test]
 fn a_commit_that_was_never_finalized_is_thrown_away() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     duel.commit_result(WIN_A);
     duel.request_and_wait();
     let validator = duel.svm.validator_identity();
@@ -1508,7 +1405,7 @@ fn a_commit_that_was_never_finalized_is_thrown_away() {
 /// A validator that answers may return the match in the middle of play.
 #[test]
 fn a_match_returned_unfinished_is_drawn_on_solana() {
-    let mut duel = Duel::stranded(false);
+    let mut duel = Duel::stranded();
     let before = duel.balances();
     duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
     let mut account = duel.svm.get_account(&duel.game).unwrap();

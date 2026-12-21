@@ -47,6 +47,7 @@ pub enum Error {
     UnknownValidator = 7,
     UnknownOracle = 8,
     TooLate = 9,
+    BotStake = 10,
 }
 
 impl From<Error> for ProgramError {
@@ -96,10 +97,6 @@ fn waits_on_oracle(game: &Game) -> bool {
     )
 }
 
-fn is_bot_turn(game: &Game, meta: &Meta) -> bool {
-    meta.vs_bot && game.turn == Seat::B
-}
-
 /// Whether a match ran past its end. Only a delegated one has an end.
 fn is_over_time(meta: &Meta, now: u64) -> bool {
     meta.ends_at != 0 && now > meta.ends_at
@@ -123,9 +120,8 @@ fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
         return Some(Outcome::Draw);
     }
 
-    // While waiting on the oracle nobody is at fault, so the limit is longer. It
-    // is as long for a stuck bot, which only happens without a crank.
-    let grace = if waits_on_oracle(game) || is_bot_turn(game, meta) {
+    // While waiting on the oracle nobody is at fault, so the limit is longer.
+    let grace = if waits_on_oracle(game) {
         STALL_SECONDS
     } else {
         0
@@ -138,14 +134,12 @@ fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
     if waits_on_oracle(game) || game.phase == Phase::Lobby {
         return Some(Outcome::Draw);
     }
-    // Anyone can move a stuck bot with `tick`, so leaving it stuck loses too.
-    let at_fault = if meta.vs_bot { Seat::A } else { game.turn };
-    Some(Outcome::win(at_fault.other()))
+    Some(Outcome::win(game.turn.other()))
 }
 
 /// A seated human, by wallet or session key.
 fn is_player(meta: &Meta, key: &Address) -> bool {
-    meta.controls(Seat::A, key) || (!meta.vs_bot && meta.controls(Seat::B, key))
+    meta.controls(Seat::A, key) || meta.controls(Seat::B, key)
 }
 
 /// Turns a funded PDA into an account of this program, even if someone sent it

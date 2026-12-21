@@ -336,7 +336,7 @@ func _draw_home() -> void:
 	for i in STAKES.size():
 		var amount: float = STAKES[i]
 		var on := is_equal_approx(amount, stake)
-		var rect := Rect2(66 + i * 204, 800, 180, 88)
+		var rect := Rect2(66 + i * 204, 986, 180, 88)
 		var option := DuelUi.button(_screen, load("res://assets/ui/shop/frame-price.png"), rect, "", 10,
 			func(): stake = amount)
 		option.modulate = Color.WHITE if on else Color(0.5, 0.45, 0.45)
@@ -344,14 +344,10 @@ func _draw_home() -> void:
 			TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
 		DuelUi.label(option, str(amount), Rect2(66, 8, 100, 68), 38, DuelUi.GOLD if on else DuelUi.DIM)
 
-	var main := load("res://assets/ui/button-roll.png")
+	# Practice is free and offline, so it never asks for a wallet.
+	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 790, 460, 164), "PRACTICE", 66,
+		func(): _run("practice"))
 	var short := _guest() or _poor(stake)
-	if short:
-		var text := "PLAY" if _guest() else "ADD COINS"
-		_action(_screen, main, Rect2(130, 920, 460, 164), text, 84 if _guest() else 66,
-			func(): _open_sheet(Sheet.WALLET))
-	else:
-		_action(_screen, main, Rect2(130, 920, 460, 164), "PLAY", 84, func(): _run("bot", [stake]))
 	var challenge := func():
 		if short:
 			_open_sheet(Sheet.WALLET)
@@ -388,13 +384,25 @@ func _draw_invited() -> void:
 
 func _draw_starting() -> void:
 	var state = snap.match
-	var amount: float = stake if state == null else state.stake
-	var rival := "THE BOT" if state == null or state.vsBot else "RIVAL"
+	var practice: bool = state == null or state.vsBot
+	var amount: float = 0.0 if practice else state.stake
+	var rival := "THE BOT" if practice else "RIVAL"
 	_monster(Vector2(360, 470), 0.62)
 	DuelUi.label(_screen, rival, Rect2(0, 480, 720, 60), 46, DuelUi.BAD)
 	DuelUi.label(_screen, "YOU", Rect2(0, 850, 720, 60), 46, DuelUi.GOOD)
 
-	# Hai phần cược bay vào giữa rồi thành pot.
+	# Practice has no stakes, so nothing flies in.
+	if not practice:
+		_stake_pot(amount)
+
+	_status = DuelUi.label(_screen, "", Rect2(0, 1030, 720, 60), 40, DuelUi.CREAM)
+	_loader(_screen, Vector2(360, 1140), 11)
+	if _waiting > STUCK_SECONDS:
+		DuelUi.link(_screen, "Ask the dice again", Rect2(180, 1180, 360, 70), func(): _run("retry"))
+
+
+## Hai phần cược bay vào giữa rồi thành pot.
+func _stake_pot(amount: float) -> void:
 	for from in [510.0, 885.0]:
 		_stake_coin(from, amount)
 	get_tree().create_timer(0.55).timeout.connect(Audio.play.bind(Audio.Sound.STAKE))
@@ -404,11 +412,6 @@ func _draw_starting() -> void:
 	_screen.add_child(pot)
 	_coin_line(pot, "%.2f" % (amount * 2), 0, 110, DuelUi.GOLD)
 	pot.create_tween().tween_property(pot, "modulate:a", 1.0, 0.25).set_delay(0.55)
-
-	_status = DuelUi.label(_screen, "", Rect2(0, 1030, 720, 60), 40, DuelUi.CREAM)
-	_loader(_screen, Vector2(360, 1140), 11)
-	if _waiting > STUCK_SECONDS:
-		DuelUi.link(_screen, "Ask the dice again", Rect2(180, 1180, 360, 70), func(): _run("retry"))
 
 
 func _stake_coin(from: float, amount: float) -> void:

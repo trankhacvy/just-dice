@@ -13,10 +13,8 @@ const PUSH_WAIT_MS = 600;
 const PAYOUT_WAIT_MS = 8_000;
 /** A crank that has not acted for this long has stopped. */
 const STALLED_MS = 12_000;
-/** The phases in which the bot has a move to make. */
 /** Left on a demo owner so it can pay its own fees and purse rent. */
 const DEMO_SPARE = 3_000_000;
-const BOT_MOVES = [Phase.DRAFT, Phase.TURN_START, Phase.CHOOSING];
 
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
@@ -264,19 +262,17 @@ export class Client {
     throw new Error(`Timed out: ${label}`);
   }
 
-  async create(stake, vsBot) {
+  async create(stake) {
     const matchId = Date.now();
     const session = this.session.publicKey;
     const match = program.matchAddress(this.purse, matchId);
-    const instructions = [program.create(session, this.purse, match, matchId, stake, vsBot)];
-    // A bot match needs nobody else, so it goes to the rollup at once.
-    if (vsBot) instructions.push(program.delegate(session, match));
+    const instructions = [program.create(session, this.purse, match, matchId, stake)];
 
     await this.onBase(...instructions);
     this.forget();
     this.follow(match);
     await this.refresh();
-    return this.until(() => this.delegated === vsBot, "new match");
+    return this.until(() => !this.delegated, "new match");
   }
 
   async join(validator) {
@@ -315,7 +311,7 @@ export class Client {
     return state;
   }
 
-  /** Also schedules the crank that plays the bot, ends idle matches and pays out. */
+  /** Also schedules the crank that ends idle matches and pays out. */
   start() {
     return this.random(program.start(this.session.publicKey, this.match));
   }
@@ -374,7 +370,7 @@ export class Client {
   async nudge() {
     if (Date.now() - this.changedAt < STALLED_MS) return;
 
-    const { phase, turn, vsBot, endsAt } = this.state;
+    const { phase, endsAt } = this.state;
     const over = endsAt > 0 && Date.now() / 1000 > endsAt;
     if (!this.delegated) {
       // A validator asked for a match may return it unfinished.
@@ -384,9 +380,8 @@ export class Client {
         program.claimTimeout(this.match), program.settle(this.match, this.state));
     }
 
-    const botWaits = vsBot && turn === 1 && BOT_MOVES.includes(phase);
     const overdue = this.overdue();
-    if (!overdue && !over && !botWaits && phase !== Phase.FINISHED) return;
+    if (!overdue && !over && phase !== Phase.FINISHED) return;
 
     this.changedAt = Date.now();
     if (overdue) return this.reclaim();

@@ -1,6 +1,6 @@
 // Staked matches on devnet, through the same client the web build uses. Nothing
 // here moves the bot or asks for a payout: the crank has to.
-// Usage: node test/devnet.mjs [bot|friend|abandon]
+// Usage: node test/devnet.mjs [friend|abandon|refuse|rescue-open|rescue-finish]
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { writeFileSync, existsSync } from "node:fs";
@@ -117,7 +117,7 @@ async function seated() {
   const creator = newClient();
   await prepare(creator);
   await prepare(rival);
-  await creator.create(STAKE, false);
+  await creator.create(STAKE);
   await rival.open(creator.match.toBase58());
   return { creator, rival };
 }
@@ -166,24 +166,13 @@ async function takeBack(label, match, before, direct) {
 }
 
 const scenarios = {
-  async bot() {
-    await prepare(client);
-    await report(client);
-    await client.create(STAKE, true);
-    console.log("match", client.match.toBase58());
-    await client.start();
-    await play([client]);
-    await paidByItself(client.match, WAIT_MS);
-    await report(client);
-  },
-
   async friend() {
     const second = Keypair.generate();
     await transfer(second.publicKey, RIVAL_FUNDS);
     const rival = newClient(second);
     await prepare(client);
     await prepare(rival);
-    await client.create(STAKE, false);
+    await client.create(STAKE);
     console.log("match", client.match.toBase58());
     await rival.open(client.match.toBase58());
     await rival.join();
@@ -245,18 +234,20 @@ const scenarios = {
   },
 
   async abandon() {
-    await prepare(client);
-    await client.create(STAKE, true);
-    const match = client.match;
+    const { creator, rival } = await seated();
+    const match = creator.match;
     console.log("match", match.toBase58());
-    await client.start();
-    client.forget();
-    console.log("started, then walked away");
+    await rival.join();
+    await creator.until(() => creator.delegated, "rival joined");
+    await creator.start();
+    creator.forget();
+    rival.forget();
+    console.log("started, then both walked away");
     await paidByItself(match, ABANDON_MS);
   },
 };
 
-await scenarios[process.argv[2] ?? "bot"]();
+await scenarios[process.argv[2] ?? "friend"]();
 // Open sockets would keep Node running.
 client.forget();
 process.exit(0);

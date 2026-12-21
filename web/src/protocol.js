@@ -85,11 +85,12 @@ export const fund = (owner, session) =>
 export const withdraw = (owner, lamports) =>
   build(Ix.WITHDRAW, [meta(owner, true, true), meta(purseAddress(owner), true)], u64(lamports));
 
-export const create = (session, purse, match, matchId, stake, vsBot) =>
+/** The last byte asks for a bot match, which the program refuses. */
+export const create = (session, purse, match, matchId, stake) =>
   build(Ix.CREATE, [
     meta(session, true, true), meta(purse, true), meta(match, true),
     meta(vaultAddress(match), true), meta(HOUSE, true), meta(SystemProgram.programId),
-  ], u64(matchId), u64(stake), [vsBot ? 1 : 0]);
+  ], u64(matchId), u64(stake), [0]);
 
 export const join = (session, purse, match) =>
   build(Ix.JOIN, [
