@@ -1,4 +1,5 @@
 mod crank;
+mod fees;
 mod delegate;
 mod lobby;
 mod money;
@@ -9,6 +10,7 @@ mod rollup;
 mod tick;
 
 pub use lobby::{cancel, create, join};
+pub use fees::withdraw_fees;
 pub use money::{close_match, settle};
 pub use play::{callback_randomness, claim_timeout, commit, pick, retry, roll, start};
 pub use purse::{fund, withdraw};

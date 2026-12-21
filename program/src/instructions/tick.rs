@@ -9,7 +9,7 @@ use ephemeral_rollups_pinocchio::intent_bundle::{
 };
 use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 
-use super::money::{find_vault, second_wallet};
+use super::money::{find_house, find_treasury, find_vault, second_wallet};
 use super::play::Vrf;
 use super::{
     crank, expiry, now, waits_on_oracle, MatchSigner,
@@ -92,6 +92,8 @@ fn close_and_pay(
             pubkey: pinocchio_system::ID,
             is_writable: false,
         },
+        writable(find_house(program_id).0),
+        writable(find_treasury(program_id).0),
     ];
     let tag = (Ix::Settle as u64).to_le_bytes();
     let actions = [CallHandler {

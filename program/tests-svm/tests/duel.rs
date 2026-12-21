@@ -35,6 +35,7 @@ const WITHDRAW: u64 = 15;
 const REQUEST_RESCUE: u64 = 16;
 const RESCUE: u64 = 17;
 const CLOSE_MATCH: u64 = 18;
+const WITHDRAW_FEES: u64 = 19;
 
 /// How long after its end a match waits for its validator, and how long the
 /// delegation program then waits for the answer to a request.
@@ -78,6 +79,9 @@ const SLOTS_PER_SECOND: u64 = 20;
 const DEVNET_VALIDATOR: Address = address!("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
 
 const STAKE: u64 = LAMPORTS_PER_SOL / 20;
+/// What each player also pays for the rollup session, and the share of a pot a win pays.
+const MATCH_COST: u64 = 1_500_000;
+const FEE: u64 = STAKE * 2 * 500 / 10_000;
 const KEEP: u8 = 255;
 
 // Offsets into the match account.
@@ -121,6 +125,11 @@ struct Duel {
 }
 
 type Sent = Result<(), String>;
+
+/// The treasury authority of a test build.
+fn authority() -> Keypair {
+    Keypair::new_from_array([7; 32])
+}
 
 impl Duel {
     fn new() -> Self {
@@ -228,6 +237,10 @@ impl Duel {
     }
 
     fn create_as(&mut self, signer: usize, id: u64, vs_bot: u8) -> Sent {
+        self.create_full(signer, id, vs_bot, STAKE)
+    }
+
+    fn create_full(&mut self, signer: usize, id: u64, vs_bot: u8, stake: u64) -> Sent {
         let purse = self.seats[0].purse;
         let game = Address::find_program_address(
             &[b"match", purse.as_ref(), &id.to_le_bytes()],
@@ -237,7 +250,7 @@ impl Duel {
         let vault = Address::find_program_address(&[b"vault", game.as_ref()], &self.program).0;
         let data = [
             &id.to_le_bytes()[..],
-            &STAKE.to_le_bytes(),
+            &stake.to_le_bytes(),
             &[vs_bot],
         ]
         .concat();
@@ -485,19 +498,22 @@ impl Duel {
         }
     }
 
+    /// Both stakes and both costs left the vault: the winner took the pot minus the fee,
+    /// the treasury the fee, the house the costs.
     fn assert_paid_out(&self, before: [u64; 2]) {
         let outcome = self.data(Base)[OUTCOME];
         let (a, b) = (self.seats[0].purse, self.second_wallet());
         let won = [self.balance(&a) - before[0], self.balance(&b) - before[1]];
-        let expected = match outcome {
-            WIN_A => [2 * STAKE, 0],
-            WIN_B => [0, 2 * STAKE],
-            DRAW => [STAKE, STAKE],
+        let (expected, fee) = match outcome {
+            WIN_A => ([2 * STAKE - FEE, 0], FEE),
+            WIN_B => ([0, 2 * STAKE - FEE], FEE),
+            DRAW => ([STAKE, STAKE], 0),
             other => panic!("no outcome: {other}"),
         };
 
         assert!(self.settled(), "not paid out");
         assert_eq!(won, expected);
+        assert_eq!(self.balance(&self.treasury()), fee);
         assert_eq!(self.balance(&self.vault), 0);
     }
 
@@ -531,11 +547,34 @@ impl Duel {
         ]
     }
 
+    /// The authority of a test build, whose key the tests hold.
+    fn withdraw_fees(&mut self, signer: &Keypair, to: Address, lamports: u64) -> Sent {
+        let accounts = vec![
+            AccountMeta::new(signer.pubkey(), true),
+            AccountMeta::new(self.treasury(), false),
+            AccountMeta::new(to, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ];
+        self.send(Base, signer, WITHDRAW_FEES, &lamports.to_le_bytes(), accounts)
+    }
+
+    fn treasury(&self) -> Address {
+        Address::find_program_address(&[b"treasury"], &self.program).0
+    }
+
+    /// What `settle` takes: the payout accounts, then who gets the rest.
+    fn settle_accounts(&self) -> Vec<AccountMeta> {
+        let mut accounts = self.payout_accounts();
+        accounts.push(AccountMeta::new(self.house, false));
+        accounts.push(AccountMeta::new(self.treasury(), false));
+        accounts
+    }
+
     /// Settled by a bystander, to show the caller does not matter.
     fn settle(&mut self) -> Sent {
         let crank = Keypair::new();
         self.svm.airdrop(&crank.pubkey(), LAMPORTS_PER_SOL).unwrap();
-        let accounts = self.payout_accounts();
+        let accounts = self.settle_accounts();
         self.send(Base, &crank, SETTLE, &[], accounts)
     }
 
@@ -692,6 +731,7 @@ impl Duel {
             AccountMeta::new(self.vault, false),
             AccountMeta::new(self.seats[0].purse, false),
             AccountMeta::new(self.second_wallet(), false),
+            AccountMeta::new(self.treasury(), false),
         ]);
         accounts
     }
@@ -763,6 +803,80 @@ fn a_bot_match_cannot_be_staked() {
 
     assert!(error.contains("Custom(10)"), "{error}");
     assert_eq!(duel.balances(), before);
+}
+
+#[test]
+fn a_win_pays_the_house_both_match_costs() {
+    let mut duel = Duel::open();
+    let house = duel.balance(&duel.house);
+    let before = duel.balances();
+    duel.play();
+    duel.pass(3);
+
+    duel.assert_paid_out(before);
+
+    assert_eq!(duel.balance(&duel.house), house + 2 * MATCH_COST);
+}
+
+#[test]
+fn a_stray_transfer_into_the_vault_changes_no_payout() {
+    let mut duel = Duel::open();
+    let house = duel.balance(&duel.house);
+    let before = duel.balances();
+    duel.svm.airdrop(&duel.vault, 1_000_000).unwrap();
+    duel.play();
+    duel.pass(3);
+
+    // The winner and the treasury get exactly their share. The extra goes to the house.
+    duel.assert_paid_out(before);
+
+    assert_eq!(duel.balance(&duel.house), house + 2 * MATCH_COST + 1_000_000);
+}
+
+#[test]
+fn only_the_authority_takes_fees_out_and_never_below_rent() {
+    let mut duel = Duel::open();
+    duel.play();
+    duel.pass(3);
+    let fees = duel.balance(&duel.treasury());
+    assert_eq!(fees, FEE);
+    let keep = 890_880;
+    let dest = Address::new_unique();
+    let thief = Keypair::new();
+    duel.svm.airdrop(&thief.pubkey(), LAMPORTS_PER_SOL).unwrap();
+
+    let error = duel.withdraw_fees(&thief, dest, 1).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+    let authority = authority();
+    duel.svm.airdrop(&authority.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    assert!(duel.withdraw_fees(&authority, dest, fees - keep + 1).is_err());
+
+    duel.withdraw_fees(&authority, dest, fees - keep).unwrap();
+
+    assert_eq!(duel.balance(&duel.treasury()), keep);
+    assert_eq!(duel.balance(&dest), fees - keep);
+}
+
+#[test]
+fn a_stake_below_the_minimum_is_refused() {
+    let mut duel = Duel::new();
+
+    let error = duel.create_full(0, 2, 0, STAKE - 1).unwrap_err();
+
+    assert!(error.contains("Custom(3)"), "{error}");
+}
+
+#[test]
+fn a_purse_must_cover_the_match_cost_too() {
+    let mut duel = Duel::new();
+    let held = duel.balance(&duel.seats[0].purse);
+    let rent = held - (DEPOSIT - STAKE - MATCH_COST);
+    // Enough for the stake, short of the cost by one lamport.
+    duel.withdraw(0, 0, held - rent - STAKE - MATCH_COST + 1).unwrap();
+
+    let error = duel.create(0, 2).unwrap_err();
+
+    assert!(error.contains("InsufficientFunds"), "{error}");
 }
 
 #[test]
@@ -1016,9 +1130,10 @@ fn cancelling_before_the_match_refunds_both_stakes() {
     let accounts = [vec![AccountMeta::new(signer, true)], duel.payout_accounts()].concat();
     duel.session_send(1, CANCEL, &[], accounts).unwrap();
 
-    assert_eq!(duel.balance(&a) - before[0], STAKE);
-    assert_eq!(duel.balance(&b) - before[1], STAKE);
+    assert_eq!(duel.balance(&a) - before[0], STAKE + MATCH_COST);
+    assert_eq!(duel.balance(&b) - before[1], STAKE + MATCH_COST);
     assert_eq!(duel.balance(&duel.vault), 0);
+    assert_eq!(duel.balance(&duel.treasury()), 0, "a refund pays no fee");
 }
 
 #[test]
@@ -1101,7 +1216,10 @@ fn a_player_pays_exactly_the_stake() {
 
     duel.create(0, 2).unwrap();
 
-    assert_eq!(before - duel.balance(&duel.seats[0].purse), STAKE);
+    assert_eq!(
+        before - duel.balance(&duel.seats[0].purse),
+        STAKE + MATCH_COST
+    );
 }
 
 #[test]
@@ -1274,7 +1392,7 @@ fn a_purse_cannot_stake_more_than_it_holds() {
     let mut duel = Duel::new();
     let held = duel.balance(&duel.seats[0].purse);
     // One match has already been staked from it.
-    let rent = held - (DEPOSIT - STAKE);
+    let rent = held - (DEPOSIT - STAKE - MATCH_COST);
     duel.withdraw(0, 0, held - rent - STAKE / 2).unwrap();
 
     let error = duel.create(0, 2).unwrap_err();
@@ -1318,9 +1436,10 @@ fn a_match_whose_validator_never_answers_gives_both_stakes_back() {
     duel.rescue().unwrap();
 
     let after = duel.balances();
-    assert_eq!(after[0] - before[0], STAKE);
-    assert_eq!(after[1] - before[1], STAKE);
+    assert_eq!(after[0] - before[0], STAKE + MATCH_COST);
+    assert_eq!(after[1] - before[1], STAKE + MATCH_COST);
     assert_eq!(duel.balance(&duel.vault), 0);
+    assert_eq!(duel.balance(&duel.treasury()), 0, "a refund pays no fee");
     assert_eq!(duel.balance(&duel.house), house, "the house lost rent");
     assert_eq!(sessions.map(|session| duel.balance(&session)), held);
     for seed in [REQUEST, RECORD, METADATA] {
@@ -1510,7 +1629,7 @@ fn a_rescue_pays_nobody_else() {
         assert!(duel.anyone(RESCUE, accounts).is_err(), "{index}");
     }
     assert_eq!(duel.balances(), before);
-    assert_eq!(duel.balance(&duel.vault), 2 * STAKE);
+    assert_eq!(duel.balance(&duel.vault), 2 * (STAKE + MATCH_COST));
 
     duel.rescue().unwrap();
 }
@@ -1526,7 +1645,8 @@ fn a_rescue_pays_a_result_solana_already_holds() {
     duel.request_and_wait();
     duel.rescue().unwrap();
 
-    assert_eq!(duel.balances(), [before[0], before[1] + 2 * STAKE]);
+    assert_eq!(duel.balances(), [before[0], before[1] + 2 * STAKE - FEE]);
+    assert_eq!(duel.balance(&duel.treasury()), FEE);
     assert_eq!(duel.data(Base)[OUTCOME], WIN_B);
 }
 
@@ -1548,7 +1668,10 @@ fn a_commit_that_was_never_finalized_is_thrown_away() {
 
     assert!(duel.balance(&validator) > held);
     assert!(!duel.exists(&state) && !duel.exists(&record));
-    assert_eq!(duel.balances(), [before[0] + STAKE, before[1] + STAKE]);
+    assert_eq!(
+        duel.balances(),
+        [before[0] + STAKE + MATCH_COST, before[1] + STAKE + MATCH_COST]
+    );
 }
 
 /// A validator that answers may return the match in the middle of play.
