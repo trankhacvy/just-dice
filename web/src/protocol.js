@@ -41,8 +41,10 @@ const POOL = 6;
 const PLAYER_AT = [58, 144];
 const ENDS_AT = 230;
 const MATCH_LEN = 238;
-/** A purse holds only the session key. */
-export const PURSE_LEN = 32;
+/** A purse holds the session key, when it expires (unix seconds) and what it may still stake. */
+const PURSE_EXPIRES_AT = 32;
+const PURSE_BUDGET = 40;
+export const PURSE_LEN = 48;
 
 export const find = (seeds, owner = PROGRAM) => PublicKey.findProgramAddressSync(seeds, owner)[0];
 
@@ -76,11 +78,24 @@ function build(ix, keys, ...data) {
   });
 }
 
-/** Lets `session` stake from the owner's purse, creating the purse if needed. */
-export const fund = (owner, session) =>
+/**
+ * Lets `session` stake from the owner's purse until `expiresAt`, up to `budget` lamports
+ * in total. Creates the purse if needed, and replaces any earlier session.
+ */
+export const fund = (owner, session, expiresAt, budget) =>
   build(Ix.FUND, [
     meta(owner, true, true), meta(purseAddress(owner), true), meta(SystemProgram.programId),
-  ], session.toBuffer());
+  ], session.toBuffer(), u64(expiresAt), u64(budget));
+
+/** What a purse's data says about its session. */
+export const sessionOf = (data) => {
+  const bytes = Buffer.from(data);
+  return {
+    key: new PublicKey(bytes.subarray(0, PURSE_EXPIRES_AT)),
+    expiresAt: Number(bytes.readBigUInt64LE(PURSE_EXPIRES_AT)),
+    budget: Number(bytes.readBigUInt64LE(PURSE_BUDGET)),
+  };
+};
 
 export const withdraw = (owner, lamports) =>
   build(Ix.WITHDRAW, [meta(owner, true, true), meta(purseAddress(owner), true)], u64(lamports));

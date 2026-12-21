@@ -48,6 +48,8 @@ pub enum Error {
     UnknownOracle = 8,
     TooLate = 9,
     BotStake = 10,
+    SessionExpired = 11,
+    OverBudget = 12,
 }
 
 impl From<Error> for ProgramError {
