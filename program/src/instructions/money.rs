@@ -187,7 +187,6 @@ pub fn pay_played(
     Ok(())
 }
 
-/// Anyone may call: the money only goes to the recorded players.
 /// Closes a settled match and returns its rent to the house, which paid it. Nobody
 /// signs: the money can only go to the house, and only once the match is paid.
 pub fn close_match(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
@@ -205,6 +204,7 @@ pub fn close_match(program_id: &Address, accounts: &[AccountView]) -> ProgramRes
     close_pda_acc(house, match_account)
 }
 
+/// Anyone may call: the money only goes to the recorded players, the treasury and the house.
 pub fn settle(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     // As a Magic Action, the delegation program appends accounts of its own.
     let [match_account, vault, wallet_a, wallet_b, _system_program, house, treasury, ..] = accounts else {
