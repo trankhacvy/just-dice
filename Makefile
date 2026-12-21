@@ -37,7 +37,7 @@ check: test
 	@echo "check: passed"
 
 devnet:
-	cd web && node test/devnet.mjs friend
+	cd web && node test/devnet.mjs friend && node test/devnet.mjs cancel && node test/devnet.mjs refuse
 
 $(DELEGATION_SO):
 	@mkdir -p $(dir $@)

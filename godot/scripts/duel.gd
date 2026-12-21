@@ -357,7 +357,7 @@ func _draw_home() -> void:
 		_run("challenge", [stake])
 	DuelUi.button(_screen, load("res://assets/ui/shop/button-blue.png"), Rect2(170, 1110, 380, 112),
 		"CHALLENGE A FRIEND", 36, challenge, snap.busy != "")
-	DuelUi.label(_screen, "+ %s SOL match cost each" % str(snap.matchCost), Rect2(0, 1232, 720, 36), 26, DuelUi.DIM)
+	DuelUi.label(_screen, "Winner pays %d%% of the pot. Match cost %s SOL each" % [roundi(snap.feeShare * 100), snap.matchCost], Rect2(0, 1232, 720, 36), 26, DuelUi.DIM)
 
 
 func _draw_waiting() -> void:
@@ -503,6 +503,9 @@ func _pips(state: Dictionary, me: int) -> void:
 func _draw_chrome(state: Dictionary) -> void:
 	DuelUi.button(_screen, load("res://assets/ui/button-menu.png"), Rect2(20, 14, 72, 72), "", 10,
 		func(): _open_sheet(Sheet.MENU))
+	# Practice has no pot.
+	if state.vsBot:
+		return
 	DuelUi.picture(_screen, load("res://assets/ui/gold-bar.png"), Rect2(520, 12, 182, 76))
 	DuelUi.label(_screen, "%.2f" % (state.stake * 2), Rect2(585, 18, 108, 60), 34, DuelUi.GOLD)
 
@@ -530,6 +533,16 @@ func _draw_fight() -> void:
 		DuelUi.link(_screen, "Ask the dice again", Rect2(180, 1000, 360, 60), func(): _run("retry"))
 
 
+## What a win adds to the winner's stake, after the fee on the whole pot.
+func _winnings(amount: float) -> float:
+	return amount - amount * 2 * float(snap.feeShare)
+
+
+## Three decimals only when they say something: 0.05, 0.045.
+func _sol(amount: float) -> String:
+	return ("%.3f" % amount).trim_suffix("0")
+
+
 func _draw_result() -> void:
 	var state: Dictionary = snap.match
 	var outcome := int(state.outcome)
@@ -537,7 +550,7 @@ func _draw_result() -> void:
 	var title := "DRAW" if outcome == 3 else ("VICTORY" if won else "DEFEAT")
 	var amount := "Stake returned"
 	if outcome != 3:
-		amount = "+%.2f" % state.stake if won else "-%.2f" % state.stake
+		amount = "+" + _sol(_winnings(state.stake)) if won else "-" + _sol(state.stake)
 	# Kèo huỷ khi chưa ai nhận được chain ghi là ghế 0 thắng.
 	if not state.joined:
 		won = false
@@ -550,10 +563,14 @@ func _draw_result() -> void:
 	_screen.add_child(veil)
 	DuelUi.label(_screen, title, Rect2(0, 310, 720, 160), 136 if title != "CANCELLED" else 100,
 		DuelUi.GOLD if won else DuelUi.CREAM)
-	_coin_line(_screen, amount, 500, 72, DuelUi.GOOD if won else DuelUi.CREAM)
+	var staked: bool = not state.vsBot
+	if staked:
+		_coin_line(_screen, amount, 500, 72, DuelUi.GOOD if won else DuelUi.CREAM)
+	else:
+		DuelUi.label(_screen, "Practice match", Rect2(0, 500, 720, 80), 48, DuelUi.CREAM)
 
 	var busy: bool = snap.busy != ""
-	if not state.settled and not state.payoutLate:
+	if staked and not state.settled and not state.payoutLate:
 		DuelUi.label(_screen, "Paying out", Rect2(0, 800, 720, 60), 40, DuelUi.CREAM)
 	if state.payoutLate and not busy:
 		DuelUi.button(_screen, load("res://assets/ui/shop/button-green.png"), Rect2(150, 760, 420, 140),
@@ -620,7 +637,8 @@ func _build_menu(card: Control) -> void:
 		DuelUi.label(card, DuelUi.FACE_HINTS[id], Rect2(140, y, 520, 68), 34, DuelUi.CREAM, HORIZONTAL_ALIGNMENT_LEFT)
 	DuelUi.label(card, "Three of a kind hits 2.5x", Rect2(0, 620, 680, 50), 34, DuelUi.GOLD)
 	_sound_toggle(card, 670)
-	DuelUi.link(card, "Leave match (stake stays in the pot)", Rect2(60, 730, 560, 44), func():
+	var practice: bool = snap.match != null and snap.match.vsBot
+	DuelUi.link(card, "Leave match" if practice else "Leave match (stake stays in the pot)", Rect2(60, 730, 560, 44), func():
 		sheet = Sheet.NONE
 		_run("leave"), 28)
 
