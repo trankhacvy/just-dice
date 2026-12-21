@@ -296,6 +296,8 @@ export class FakeClient {
 
   async retry() {}
 
+  async closeMatch() {}
+
   async claim() {
     Object.assign(this.state, { phase: Phase.FINISHED, outcome: this.seat + 1 });
   }
