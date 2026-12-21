@@ -96,7 +96,7 @@ pub fn rescue(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
 
     let (mut game, mut meta) = load_delegated(match_account)?;
     require_address(wallet_a, meta.creator())?;
-    require_address(wallet_b, &second_wallet(program_id, &meta))?;
+    require_address(wallet_b, &second_wallet(&meta))?;
 
     let signer = MatchSigner::of(&meta);
     let match_seeds = signer.seeds();

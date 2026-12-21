@@ -3,7 +3,7 @@
 //! most one thing, and returns `Ok` when there is nothing to do, because the
 //! rollup drops a crank that keeps failing.
 
-use dice_duel_rules::{bot_pick, bot_reroll, Phase};
+use dice_duel_rules::Phase;
 use ephemeral_rollups_pinocchio::intent_bundle::{
     ActionArgs, CallHandler, MagicIntentBundleBuilder, ShortAccountMeta,
 };
@@ -12,17 +12,11 @@ use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramR
 use super::money::{find_vault, second_wallet};
 use super::play::Vrf;
 use super::{
-    crank, expiry, is_bot_turn, is_over_time, next_deadline, now, rule, waits_on_oracle, Error,
-    MatchSigner, TURN_SECONDS,
+    crank, expiry, now, waits_on_oracle, MatchSigner,
 };
 use crate::state::{load, store, Meta};
 use crate::Ix;
 
-/// Pauses before the bot moves, so that a person can follow what happened. The
-/// roll waits longest: the previous turn is still being shown.
-const BOT_PICK_SECONDS: u64 = 2;
-const BOT_ROLL_SECONDS: u64 = 4;
-const BOT_COMMIT_SECONDS: u64 = 2;
 /// How often an unanswered oracle request is sent again.
 const RETRY_SECONDS: u64 = 15;
 const SETTLE_COMPUTE_UNITS: u32 = 60_000;
@@ -37,7 +31,7 @@ pub fn tick(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     const _: () = assert!(crank::ACCOUNTS == 9);
     crank::require_magic(program_id, magic_context, magic_program, program)?;
 
-    let (mut game, mut meta) = load(program_id, match_account)?;
+    let (mut game, meta) = load(program_id, match_account)?;
     if game.phase == Phase::Finished {
         return close_and_pay(
             program_id,
@@ -59,10 +53,7 @@ pub fn tick(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     };
     let now = now()?;
 
-    // A tick moves the bot however late it is: only `claim_timeout` gives up on it.
-    let bot_can_move =
-        is_bot_turn(&game, &meta) && !waits_on_oracle(&game) && !is_over_time(&meta, now);
-    if let Some(outcome) = expiry(&game, &meta, now).filter(|_| !bot_can_move) {
+    if let Some(outcome) = expiry(&game, &meta, now) {
         game.finish(outcome);
         return store(match_account, &game, &meta);
     }
@@ -75,30 +66,7 @@ pub fn tick(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
         return vrf.send(program_id, &meta);
     }
 
-    if !is_bot_turn(&game, &meta) {
-        return Ok(());
-    }
-
-    // Every change of the match moves the deadline, so this is the time since one.
-    let idle = now.saturating_sub(meta.deadline.saturating_sub(TURN_SECONDS));
-    match game.phase {
-        Phase::Draft if idle >= BOT_PICK_SECONDS => {
-            let choice = bot_pick(&game).ok_or(ProgramError::from(Error::BadChoice))?;
-            game.pick(choice.pool_index, choice.die, choice.slot)
-                .map_err(rule)?;
-            meta.deadline = next_deadline()?;
-            store(match_account, &game, &meta)
-        }
-        Phase::TurnStart if idle >= BOT_ROLL_SECONDS => {
-            game.request_roll().map_err(rule)?;
-            vrf.request(program_id, &game, meta)
-        }
-        Phase::Choosing if idle >= BOT_COMMIT_SECONDS => {
-            game.commit(bot_reroll(&game)).map_err(rule)?;
-            vrf.request(program_id, &game, meta)
-        }
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 /// Sends the finished match back to Solana with a Magic Action that pays it out
@@ -119,7 +87,7 @@ fn close_and_pay(
         writable(*match_account.address()),
         writable(find_vault(match_account.address(), program_id).0),
         writable(*meta.creator()),
-        writable(second_wallet(program_id, meta)),
+        writable(second_wallet(meta)),
         ShortAccountMeta {
             pubkey: pinocchio_system::ID,
             is_writable: false,

@@ -40,6 +40,7 @@ pub struct Match {
     /// (die, slot) pairs.
     pub steps: [u8; 10],
     pub step_count: u8,
+    /// Reserved: bot matches are offline practice now, so a new match always holds 0.
     pub vs_bot: u8,
     pub settled: u8,
     pub bump: u8,
@@ -74,7 +75,7 @@ impl Meta {
     }
 
     pub fn has_both_players(&self) -> bool {
-        self.vs_bot || self.wallets[1] != Address::default()
+        self.wallets[1] != Address::default()
     }
 
     /// Whether `key` is this seat's wallet or session key.

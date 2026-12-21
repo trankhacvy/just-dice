@@ -33,6 +33,11 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         return Err(ProgramError::InvalidInstructionData);
     };
 
+    // Bot matches are free practice and run offline. A stake against the bot would let a script drain the house.
+    if vs_bot != 0 {
+        return Err(Error::BotStake.into());
+    }
+
     let stake = u64::from_le_bytes(*stake);
     if !(MIN_STAKE..=MAX_STAKE).contains(&stake) {
         return Err(Error::BadStake.into());
@@ -128,7 +133,7 @@ pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
         Outcome::WinA
     };
     require_address(wallet_a, meta.creator())?;
-    require_address(wallet_b, &second_wallet(program_id, &meta))?;
+    require_address(wallet_b, &second_wallet(&meta))?;
 
     game.finish(outcome);
     meta.settled = true;

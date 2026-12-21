@@ -56,12 +56,9 @@ pub fn house_deposit(
     .invoke_signed(&[Signer::from(&seeds)])
 }
 
-/// Who receives seat B's share: the house in a bot match, and the creator
-/// while nobody has joined.
-pub fn second_wallet(program_id: &Address, meta: &Meta) -> Address {
-    if meta.vs_bot {
-        find_house(program_id).0
-    } else if meta.has_both_players() {
+/// Who receives seat B's share: the creator while nobody has joined.
+pub fn second_wallet(meta: &Meta) -> Address {
+    if meta.has_both_players() {
         meta.wallets[1]
     } else {
         *meta.creator()
@@ -127,7 +124,7 @@ pub fn settle(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     }
 
     require_address(wallet_a, meta.creator())?;
-    require_address(wallet_b, &second_wallet(program_id, &meta))?;
+    require_address(wallet_b, &second_wallet(&meta))?;
 
     meta.settled = true;
     store(match_account, &game, &meta)?;

@@ -42,9 +42,13 @@ const burner = {
     return transaction;
   },
 };
-const client = fake
+const chain = fake
   ? new FakeClient(params)
   : new Client({ owner: burner, session: savedKeypair("session") });
+// Practice is a match against the bot that never touches a chain, so it needs no wallet and no SOL.
+const practice = new FakeClient(params);
+/** What the match actions talk to: the chain, or the practice match while one is on. */
+let client = chain;
 
 // Ví tiền cho người chơi thử. Build nhúng khoá này; thiếu thì xin faucet devnet.
 const bank =
@@ -68,18 +72,18 @@ let unpaid = { id: "", since: 0 };
 
 async function refreshBalance() {
   if (!mode) return;
-  const owner = client.owner;
-  const next = await Promise.all([client.balance(), client.pocket(), client.ready()]);
+  const owner = chain.owner;
+  const next = await Promise.all([chain.balance(), chain.pocket(), chain.ready()]);
   // Đổi ví giữa lúc đọc thì bỏ kết quả cũ.
-  if (owner === client.owner) [balance, pocket, ready] = next;
+  if (owner === chain.owner) [balance, pocket, ready] = next;
 }
 
 /** Each owner has its own purse and stakes, so the open match follows the owner. */
 async function useAccount(next, owner) {
   mode = next;
   localStorage.setItem(storageKey("account"), next);
-  client.useOwner(owner);
-  client.forget();
+  chain.useOwner(owner);
+  chain.forget();
   balance = pocket = 0;
   ready = false;
   await resume();
@@ -91,12 +95,12 @@ async function grant() {
   if (full && ready) throw new Error("You have plenty for now");
 
   // Đủ xu mà hết phí mạng thì chỉ nạp phí.
-  if (bank || fake) await client.fund(full ? 0 : DEMO_LAMPORTS, bank ?? true);
+  if (bank || fake) await chain.fund(full ? 0 : DEMO_LAMPORTS, bank ?? true);
   else {
-    await client.airdrop(DEMO_LAMPORTS * 2).catch(() => {
+    await chain.airdrop(DEMO_LAMPORTS * 2).catch(() => {
       throw new Error("The demo is out of coins. Try again later");
     });
-    await client.fund(DEMO_LAMPORTS);
+    await chain.fund(DEMO_LAMPORTS);
   }
   await refreshBalance();
 }
@@ -125,7 +129,7 @@ async function logOut() {
   await link?.close().catch((failure) => console.warn(failure));
   link = null;
   mode = "";
-  client.forget();
+  chain.forget();
   balance = pocket = 0;
   ready = false;
 }
@@ -136,10 +140,10 @@ function switchAccount(owner) {
   run(owner ? "account" : "logout", owner);
 }
 
-const matchKey = () => storageKey(`match-${client.purse.toBase58()}`);
+const matchKey = () => storageKey(`match-${chain.purse.toBase58()}`);
 
 function remember() {
-  if (client.match) localStorage.setItem(matchKey(), client.match.toBase58());
+  if (chain.match) localStorage.setItem(matchKey(), chain.match.toBase58());
 }
 
 async function resume() {
@@ -147,18 +151,27 @@ async function resume() {
   const address = invite || saved;
   if (!address) return;
 
-  await client.open(address);
-  if (!client.state) return client.forget();
+  await chain.open(address);
+  if (!chain.state) return chain.forget();
 
   // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
-  const full = !client.state.vsBot && !client.state.players[1].wallet.equals(PublicKey.default);
-  if (client.state.settled || (client.seat < 0 && full)) client.forget();
+  const full = !chain.state.players[1].wallet.equals(PublicKey.default);
+  if (chain.state.settled || (chain.seat < 0 && full)) chain.forget();
 }
 
 function leave() {
+  practice.forget();
+  client = chain;
   localStorage.removeItem(matchKey());
   invite = "";
-  client.forget();
+  chain.forget();
+}
+
+/** A free match against the bot. Nothing is staked and nothing leaves the browser. */
+async function startPractice() {
+  practice.forget();
+  client = practice;
+  await practice.create(0, true);
 }
 
 /** Money moved, so read it again before the next frame shows. */
@@ -175,9 +188,9 @@ const actions = {
   signin: { label: "Check Phantom", run: (name) => signIn(name) },
   account: { label: "Switching account", run: (owner) => useAccount("wallet", owner) },
   logout: { label: "Logging out", run: logOut },
-  add: { label: "Check Phantom", run: paying((sol) => client.fund(lamports(sol))) },
-  cashout: { label: "Check Phantom", run: paying(() => client.cashOut()) },
-  bot: { label: "Staking", run: paying((sol) => client.create(lamports(sol), true).then(remember)) },
+  add: { label: "Check Phantom", run: paying((sol) => chain.fund(lamports(sol))) },
+  cashout: { label: "Check Phantom", run: paying(() => chain.cashOut()) },
+  practice: { label: "Starting", run: startPractice },
   challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).then(remember)) },
   join: { label: "Joining", run: paying(() => client.join().then(remember)) },
   cancel: { label: "Refunding", run: paying(() => client.cancel()) },
@@ -246,7 +259,7 @@ function matchSnapshot() {
 function snapshot() {
   return JSON.stringify({
     wallet: {
-      address: mode ? client.owner.publicKey.toBase58() : "",
+      address: mode ? chain.owner.publicKey.toBase58() : "",
       sol: balance / LAMPORTS_PER_SOL,
     },
     account: { mode, ready, name: walletName, pocket: pocket / LAMPORTS_PER_SOL },
