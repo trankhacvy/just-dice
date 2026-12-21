@@ -97,14 +97,14 @@ export const join = (session, purse, match) =>
     meta(vaultAddress(match), true),
   ]);
 
-export function delegate(wallet, match) {
+export function delegate(wallet, match, validator = VALIDATOR) {
   const bytes = match.toBuffer();
   return build(Ix.DELEGATE, [
     meta(wallet, true, true), meta(match, true), meta(PROGRAM),
     meta(find([Buffer.from("buffer"), bytes]), true),
     meta(delegationAddress("delegation", match), true),
     meta(delegationAddress("delegation-metadata", match), true),
-    meta(SystemProgram.programId), meta(DELEGATION), meta(VALIDATOR), meta(HOUSE, true),
+    meta(SystemProgram.programId), meta(DELEGATION), meta(validator), meta(HOUSE, true),
   ]);
 }
 

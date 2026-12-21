@@ -279,11 +279,11 @@ export class Client {
     return this.until(() => this.delegated === vsBot, "new match");
   }
 
-  async join() {
+  async join(validator) {
     const session = this.session.publicKey;
     await this.onBase(
       program.join(session, this.purse, this.match),
-      program.delegate(session, this.match),
+      program.delegate(session, this.match, validator),
     );
     await this.refresh();
     return this.until(() => this.delegated, "joining");
