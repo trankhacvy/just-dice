@@ -21,7 +21,7 @@ const ABANDON_MS = 180_000;
 const RESULT = [null, "seat A wins", "seat B wins", "draw"];
 /** The local test validator: only a test build of the program accepts it, and nobody runs it on devnet. */
 const SILENT_VALIDATOR = new PublicKey("mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev");
-/** The test validator's error code: Error::UnknownValidator. */
+/** Error::UnknownValidator, the program's answer to a validator it does not list. */
 const UNKNOWN_VALIDATOR = 7;
 const RESCUE_POLL_MS = 60_000;
 const RESCUE_GIVE_UP_MS = 6 * 60 * 60 * 1000;
@@ -134,7 +134,7 @@ async function refusal(creator, validator) {
 }
 
 /** Waits until a delegated match has been taken back and paid, and says how it ended. */
-async function takeBack(label, match, before) {
+async function takeBack(label, match, before, direct) {
   const rescuer = new Client({ owner: walletOf(funder), session: funder });
   await rescuer.open(match);
   const start = Date.now();
@@ -142,7 +142,9 @@ async function takeBack(label, match, before) {
     await rescuer.refresh();
     if (rescuer.state?.settled && !rescuer.delegated) break;
 
-    await rescuer.nudge().catch((failure) => console.log(label, "step failed:", failure.message));
+    // `direct` asks the validator and nothing else, to see whether it answers.
+    const step = direct && rescuer.delegated ? () => rescuer.overdue() && rescuer.reclaim() : () => rescuer.nudge();
+    await Promise.resolve().then(step).catch((failure) => console.log(label, "step failed:", failure.message));
     console.log(label, new Date().toISOString(), rescuer.delegated ? "still delegated" : "back on Solana",
       "phase", rescuer.state?.phase);
     await pause(RESCUE_POLL_MS);
@@ -213,7 +215,9 @@ const scenarios = {
    */
   async "rescue-open"() {
     const matches = {};
-    for (const [label, validator] of [["dead", SILENT_VALIDATOR], ["live", undefined]]) {
+    const kinds = { dead: SILENT_VALIDATOR, live: undefined, ask: undefined };
+    const wanted = (process.env.RESCUE_KINDS ?? "dead,live").split(",");
+    for (const [label, validator] of Object.entries(kinds).filter(([kind]) => wanted.includes(kind))) {
       const { creator, rival } = await seated();
       // The creator's stake already left its purse when the match was created.
       const stakes = await Promise.all([creator.balance(), rival.balance()]);
@@ -236,7 +240,7 @@ const scenarios = {
     if (!existsSync(RESCUE_STATE_FILE)) throw new Error("run rescue-open first");
     const matches = JSON.parse(readFileSync(RESCUE_STATE_FILE, "utf8"));
     const results = await Promise.all(
-      Object.entries(matches).map(([label, saved]) => takeBack(label, saved.match, saved)));
+      Object.entries(matches).map(([label, saved]) => takeBack(label, saved.match, saved, label === "ask")));
     if (!results.every((r) => r.settled && r.stakesBack && r.requestClosed && r.vaultEmpty)) process.exit(1);
   },
 
