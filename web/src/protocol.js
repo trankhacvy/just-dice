@@ -17,6 +17,7 @@ const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111")
 export const Ix = Object.freeze({
   CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
   COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13, FUND: 14, WITHDRAW: 15,
+  REQUEST_RESCUE: 16, RESCUE: 17,
 });
 export const Phase = Object.freeze({
   LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
@@ -25,12 +26,21 @@ export const WAITING = [Phase.DEALING, Phase.ROLLING, Phase.RESOLVING];
 export const KEEP = 255;
 /** Seconds past the deadline before a match the oracle abandoned can be voided. */
 export const STALL_SECONDS = 300;
+/** Seconds past its end before a delegated match can be asked back from its validator. */
+export const RESCUE_MARGIN_SECONDS = 30 * 60;
+/** The delegation program's record of such a request. */
+export const REQUEST_LEN = 48;
+/** Where that record holds the slot from which the match can be taken. */
+const REQUEST_EXPIRY_AT = 40;
+/** Where a pending commit's record holds the validator that made it. */
+const COMMITTER_AT = 8;
 
 const DICE = 3;
 const SLOTS = 6;
 const POOL = 6;
 const PLAYER_AT = [58, 144];
-const MATCH_LEN = 230;
+const ENDS_AT = 230;
+const MATCH_LEN = 238;
 /** A purse holds only the session key. */
 export const PURSE_LEN = 32;
 
@@ -46,6 +56,13 @@ export const matchAddress = (creator, matchId) =>
   find([Buffer.from("match"), creator.toBuffer(), u64(matchId)]);
 export const vaultAddress = (match) => find([Buffer.from("vault"), match.toBuffer()]);
 export const HOUSE = find([Buffer.from("house")]);
+/** An account the delegation program keeps about a match. */
+const delegationAddress = (seed, match) => find([Buffer.from(seed), match.toBuffer()], DELEGATION);
+export const requestAddress = (match) => delegationAddress("undelegation-request", match);
+export const commitRecordAddress = (match) => delegationAddress("commit-state-record", match);
+export const expirySlot = (request) => Number(request.readBigUInt64LE(REQUEST_EXPIRY_AT));
+export const committer = (record) =>
+  new PublicKey(record.subarray(COMMITTER_AT, COMMITTER_AT + 32));
 /** The game wallet of an owner. Matches record it as the player. */
 export const purseAddress = (owner) => find([Buffer.from("purse"), owner.toBuffer()]);
 
@@ -80,14 +97,14 @@ export const join = (session, purse, match) =>
     meta(vaultAddress(match), true),
   ]);
 
-export function delegate(wallet, match) {
+export function delegate(wallet, match, validator = VALIDATOR) {
   const bytes = match.toBuffer();
   return build(Ix.DELEGATE, [
     meta(wallet, true, true), meta(match, true), meta(PROGRAM),
     meta(find([Buffer.from("buffer"), bytes]), true),
-    meta(find([Buffer.from("delegation"), bytes], DELEGATION), true),
-    meta(find([Buffer.from("delegation-metadata"), bytes], DELEGATION), true),
-    meta(SystemProgram.programId), meta(DELEGATION), meta(VALIDATOR), meta(HOUSE, true),
+    meta(delegationAddress("delegation", match), true),
+    meta(delegationAddress("delegation-metadata", match), true),
+    meta(SystemProgram.programId), meta(DELEGATION), meta(validator), meta(HOUSE, true),
   ]);
 }
 
@@ -146,6 +163,29 @@ export const cancel = (wallet, match, state) => {
   ]);
 };
 
+const rescueKeys = (match) => [
+  meta(match, true), meta(PROGRAM), meta(HOUSE, true), meta(requestAddress(match), true),
+  meta(delegationAddress("delegation", match), true),
+  meta(delegationAddress("delegation-metadata", match), true),
+  meta(SystemProgram.programId), meta(DELEGATION),
+];
+
+/** Asks a silent validator for the match. Takes no signer, and the house pays the rent. */
+export const requestRescue = (match) => build(Ix.REQUEST_RESCUE, rescueKeys(match));
+
+/**
+ * Takes the match back once the request has timed out, and pays it. `reimbursement`
+ * is the committer of a pending commit, or any writable account if there is none.
+ */
+export const rescue = (match, state, reimbursement) => {
+  const [a, b] = payees(state);
+  return build(Ix.RESCUE, [
+    ...rescueKeys(match),
+    meta(delegationAddress("state-diff", match), true), meta(commitRecordAddress(match), true),
+    meta(reimbursement, true), meta(vaultAddress(match), true), meta(a, true), meta(b, true),
+  ]);
+};
+
 function decodePlayer(data, at) {
   const faces = [];
   for (let die = 0; die < DICE; die++) {
@@ -180,6 +220,7 @@ export function decode(data) {
     settled: data[28] !== 0,
     stake: Number(data.readBigUInt64LE(38)),
     deadline: Number(data.readBigUInt64LE(46)),
+    endsAt: Number(data.readBigUInt64LE(ENDS_AT)),
     players: PLAYER_AT.map((at) => decodePlayer(data, at)),
   };
 }

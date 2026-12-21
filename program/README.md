@@ -5,13 +5,15 @@ Staked 1v1 dice duel (player or on-chain bot). Pinocchio, `wheels` layouts, Magi
 Devnet: `FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X`
 
 ```sh
+(cd .. && make test)                # rule tests, both builds, full matches in-process
+                                    # the first run dumps the delegation program from devnet
 cargo build-sbf --tools-version v1.54 --arch v3
-cargo test -p dice-duel-rules       # game rules
-(cd tests-svm && cargo test)        # full matches in-process, crank included
 solana program deploy target/deploy/dice_duel.so --program-id keys/program-v2.json \
   --url https://rpc.magicblock.app/devnet --use-rpc   # needs Solana CLI 4.x
 (cd ../web && npm i && npm run devnet)   # a bot match on devnet; also: friend, abandon
 ```
+
+The test validator's key is public, so only a build with the `test-validator` feature takes it. `make test` puts that build in `target/test-deploy`, never in `target/deploy`.
 
 The rollup caches the program: wait about a minute after a deploy.
 `keys/program-v2.json` is not in git, so back it up.
@@ -45,6 +47,10 @@ Data starts with a u64 LE tag. Account order is in `src/instructions`.
 | 10 | close | |
 | 11 | settle | |
 | 13 | tick | |
+| 14 | fund | session key |
+| 15 | withdraw | lamports u64 |
+| 16 | request_rescue | |
+| 17 | rescue | |
 
 12 is the VRF callback.
 
@@ -66,7 +72,7 @@ against the human.
 
 ## Match account offsets
 
-phase 0, outcome 1, turn 2, turn_count 3, pool 6 (6), rolled 12 (3), steps 16 (5 x die, slot), step_count 26, player A 58, player B 144.
+phase 0, outcome 1, turn 2, turn_count 3, pool 6 (6), rolled 12 (3), steps 16 (5 x die, slot), step_count 26, player A 58, player B 144, ends_at 230 (238 bytes).
 Player: wallet 0, session 32, hp 64, shield 65, poison damage 66, poison turns 67, faces 68 (3 x 6).
 
 ## Known limits

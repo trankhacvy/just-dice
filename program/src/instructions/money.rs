@@ -29,6 +29,13 @@ pub fn require_address(account: &AccountView, expected: &Address) -> ProgramResu
     Ok(())
 }
 
+/// Checks the house account and returns the bump it signs with.
+pub fn require_house(program_id: &Address, house: &AccountView) -> Result<[u8; 1], ProgramError> {
+    let (address, bump) = find_house(program_id);
+    require_address(house, &address)?;
+    Ok([bump])
+}
+
 pub fn deposit(from: &AccountView, to: &AccountView, lamports: u64) -> ProgramResult {
     Transfer { from, to, lamports }.invoke()
 }
@@ -39,10 +46,7 @@ pub fn house_deposit(
     vault: &AccountView,
     lamports: u64,
 ) -> ProgramResult {
-    let (address, bump) = find_house(program_id);
-    require_address(house, &address)?;
-
-    let bump = [bump];
+    let bump = require_house(program_id, house)?;
     let seeds = [Seed::from(HOUSE_SEED), Seed::from(&bump)];
     Transfer {
         from: house,

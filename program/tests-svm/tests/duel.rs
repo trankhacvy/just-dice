@@ -1,3 +1,4 @@
+use dice_duel_svm_tests::{load_delegation, DELEGATION};
 use magicsvm::{MagicSVM, TransactionTarget, TransactionTarget::*};
 use solana_address::{address, Address};
 use solana_clock::Clock;
@@ -10,7 +11,6 @@ use solana_transaction::Transaction;
 
 const VRF: Address = address!("Vrf1RNUjXmQGjmQrQLvJHs9SNkvDJEsRVFPkfSQUwGz");
 const ER_QUEUE: Address = address!("5hBR571xnXppuCPveTrctfTU7tJLSN94nq7kv7FRK5Tc");
-const DELEGATION: Address = address!("DELeGGvXpWV2fqJUhqcF5ZSYMS4JTLjteaAMARRSaeSh");
 const MAGIC: Address = address!("Magic11111111111111111111111111111111111111");
 const MAGIC_CONTEXT: Address = address!("MagicContext1111111111111111111111111111111");
 const SYSTEM: Address = address!("11111111111111111111111111111111");
@@ -32,6 +32,41 @@ const CALLBACK: u64 = 12;
 const TICK: u64 = 13;
 const FUND: u64 = 14;
 const WITHDRAW: u64 = 15;
+const REQUEST_RESCUE: u64 = 16;
+const RESCUE: u64 = 17;
+
+/// How long after its end a match waits for its validator, and how long the
+/// delegation program then waits for the answer to a request.
+const RESCUE_MARGIN_SECONDS: i64 = 30 * 60;
+const REQUEST_SLOTS: u64 = 9_000;
+/// Delegation program accounts, by seed.
+const REQUEST: &[u8] = b"undelegation-request";
+const RECORD: &[u8] = b"delegation";
+const METADATA: &[u8] = b"delegation-metadata";
+const COMMIT_STATE: &[u8] = b"state-diff";
+const COMMIT_RECORD: &[u8] = b"commit-state-record";
+/// Delegation program instructions of the validator.
+const COMMIT_STATE_IX: u64 = 1;
+const FINALIZE: u64 = 2;
+/// And the two only a match of this program can sign.
+const REQUEST_UNDELEGATION: u64 = 26;
+const ROLLBACK: u64 = 27;
+/// The delegation program's `UndelegationRequestNotExpired`.
+const NOT_EXPIRED: &str = "Custom(51)";
+/// Positions in the accounts of `rescue`.
+const AT_PROGRAM: usize = 1;
+const AT_HOUSE: usize = 2;
+const AT_REQUEST: usize = 3;
+const AT_COMMIT_STATE: usize = 8;
+const AT_REIMBURSEMENT: usize = 10;
+const AT_VAULT: usize = 11;
+const AT_WALLET_A: usize = 12;
+const AT_WALLET_B: usize = 13;
+const SIGNATURE_FEE: u64 = 5_000;
+/// How long a lobby or an unstarted match waits, and how long a match may run.
+const LOBBY_SECONDS: i64 = 15 * 60;
+const MATCH_SECONDS: i64 = 90 * 60;
+const TOO_LATE: &str = "Custom(9)";
 /// What a purse starts with.
 const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 
@@ -39,6 +74,8 @@ const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 const SLOTS_PER_SECOND: u64 = 20;
 /// Magic program `CancelTask`.
 const CANCEL_TASK: u32 = 7;
+
+const DEVNET_VALIDATOR: Address = address!("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
 
 const STAKE: u64 = LAMPORTS_PER_SOL / 20;
 const KEEP: u8 = 255;
@@ -49,6 +86,7 @@ const OUTCOME: usize = 1;
 const TURN: usize = 2;
 const SETTLED: usize = 28;
 const PICKS_MADE: usize = 5;
+const ENDS_AT: usize = 230;
 const POOL: usize = 6;
 
 const DRAFT: u8 = 2;
@@ -66,6 +104,14 @@ struct Seat {
     purse: Address,
 }
 
+/// Which of the two program builds that `make test` leaves behind.
+enum Build {
+    /// Takes the local validator too.
+    Test,
+    /// What gets deployed.
+    Deploy,
+}
+
 struct Duel {
     svm: MagicSVM,
     program: Address,
@@ -80,11 +126,23 @@ type Sent = Result<(), String>;
 
 impl Duel {
     fn new(vs_bot: bool) -> Self {
+        Self::with_build(vs_bot, Build::Test)
+    }
+
+    fn with_build(vs_bot: bool, build: Build) -> Self {
         let mut svm = MagicSVM::new();
+        load_delegation(&mut svm);
         let program = Address::new_unique();
-        let so = concat!(env!("CARGO_MANIFEST_DIR"), "/../target/deploy/dice_duel.so");
+        let dir = match build {
+            Build::Test => "test-deploy",
+            Build::Deploy => "deploy",
+        };
+        let so = format!(
+            "{}/../target/{dir}/dice_duel.so",
+            env!("CARGO_MANIFEST_DIR")
+        );
         svm.add_program_from_file(program, so)
-            .expect("run cargo build-sbf first");
+            .expect("run make test first");
 
         let seats = [(); 2].map(|_| {
             let wallet = Keypair::new();
@@ -198,11 +256,16 @@ impl Duel {
     }
 
     fn delegate(&mut self, validator: Address) -> Sent {
+        let accounts = self.delegate_accounts(validator);
+        self.session_send(0, DELEGATE, &[], accounts)
+    }
+
+    fn delegate_accounts(&self, validator: Address) -> Vec<AccountMeta> {
         let (game, program) = (self.game, self.program);
         let pda = |seed: &[u8], owner: &Address| {
             Address::find_program_address(&[seed, game.as_ref()], owner).0
         };
-        let accounts = vec![
+        vec![
             AccountMeta::new(self.seats[0].session.pubkey(), true),
             AccountMeta::new(game, false),
             AccountMeta::new_readonly(program, false),
@@ -213,8 +276,17 @@ impl Duel {
             AccountMeta::new_readonly(DELEGATION, false),
             AccountMeta::new_readonly(validator, false),
             AccountMeta::new(self.house, false),
-        ];
-        self.session_send(0, DELEGATE, &[], accounts)
+        ]
+    }
+
+    /// Who the delegation program returns its deposit to.
+    fn rent_payer(&self) -> Address {
+        let seeds: &[&[u8]] = &[b"delegation-metadata", self.game.as_ref()];
+        let metadata = Address::find_program_address(seeds, &DELEGATION).0;
+        let data = self.svm.get_account(&metadata).unwrap().data;
+
+        // The last field of the metadata.
+        Address::try_from(&data[data.len() - 32..]).unwrap()
     }
 
     fn send(
@@ -313,6 +385,25 @@ impl Duel {
     /// Paid out on Solana.
     fn settled(&self) -> bool {
         self.data(Base)[SETTLED] == 1
+    }
+
+    fn ends_at(&self) -> u64 {
+        u64::from_le_bytes(
+            self.data(Ephemeral)[ENDS_AT..ENDS_AT + 8]
+                .try_into()
+                .unwrap(),
+        )
+    }
+
+    /// Plays on until the given seat has the move. Seat 1 is the bot in a bot match.
+    fn until_turn(&mut self, seat: u8) {
+        while self.data(Ephemeral)[TURN] != seat {
+            if self.is_bot_turn() {
+                self.pass(1);
+                continue;
+            }
+            self.pick();
+        }
     }
 
     fn is_bot_turn(&self) -> bool {
@@ -458,6 +549,173 @@ impl Duel {
         self.svm.set_sysvar(&clock);
     }
 
+    fn dlp_pda(&self, seed: &[u8]) -> Address {
+        Address::find_program_address(&[seed, self.game.as_ref()], &DELEGATION).0
+    }
+
+    /// The validator is gone, and what only it held with it. Nothing may move the
+    /// rollup after this. magicsvm would copy its rollup state onto Solana at a
+    /// rollback, which a dead validator cannot do.
+    fn kill_validator(&mut self) {
+        let rollup = self.svm.ephemeral_mut();
+        rollup.set_account(self.game, Default::default()).unwrap();
+    }
+
+    /// Slots pass on Solana with no validator there to run cranks.
+    fn skip_slots(&mut self, slots: u64) {
+        let mut clock = self.svm.get_sysvar::<Clock>();
+        clock.slot += slots;
+        self.svm.set_sysvar(&clock);
+    }
+
+    /// The validator proposes a finished match on Solana.
+    fn commit_result(&mut self, outcome: u8) {
+        let mut account = self.svm.get_account(&self.game).unwrap();
+        account.data[PHASE] = FINISHED;
+        account.data[OUTCOME] = outcome;
+        let args = [
+            &1u64.to_le_bytes()[..],
+            &account.lamports.to_le_bytes(),
+            // Stays delegated.
+            &[0],
+            &(account.data.len() as u32).to_le_bytes(),
+            &account.data,
+        ]
+        .concat();
+        let config =
+            Address::find_program_address(&[b"p-conf", self.program.as_ref()], &DELEGATION).0;
+
+        self.as_validator(
+            COMMIT_STATE_IX,
+            &args,
+            vec![
+                AccountMeta::new_readonly(self.game, false),
+                AccountMeta::new(self.dlp_pda(COMMIT_STATE), false),
+                AccountMeta::new(self.dlp_pda(COMMIT_RECORD), false),
+                AccountMeta::new_readonly(self.dlp_pda(RECORD), false),
+                AccountMeta::new(self.dlp_pda(METADATA), false),
+                AccountMeta::new_readonly(self.fees_vault(), false),
+                AccountMeta::new_readonly(config, false),
+                AccountMeta::new_readonly(SYSTEM, false),
+            ],
+        );
+    }
+
+    fn finalize_commit(&mut self) {
+        let accounts = vec![
+            AccountMeta::new(self.game, false),
+            AccountMeta::new(self.dlp_pda(COMMIT_STATE), false),
+            AccountMeta::new(self.dlp_pda(COMMIT_RECORD), false),
+            AccountMeta::new(self.dlp_pda(RECORD), false),
+            AccountMeta::new(self.dlp_pda(METADATA), false),
+            AccountMeta::new(self.fees_vault(), false),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ];
+        self.as_validator(FINALIZE, &[], accounts);
+    }
+
+    fn fees_vault(&self) -> Address {
+        let validator = self.svm.validator_identity();
+        Address::find_program_address(&[b"v-fees-vault", validator.as_ref()], &DELEGATION).0
+    }
+
+    /// A delegation program instruction signed by the validator.
+    fn as_validator(&mut self, ix: u64, data: &[u8], accounts: Vec<AccountMeta>) {
+        let validator = self.svm.validator_keypair().insecure_clone();
+        let instruction = Instruction {
+            program_id: DELEGATION,
+            accounts: [vec![AccountMeta::new(validator.pubkey(), true)], accounts].concat(),
+            data: [&ix.to_le_bytes()[..], data].concat(),
+        };
+        let message = Message::new(&[instruction], Some(&validator.pubkey()));
+        let tx = Transaction::new(&[&validator], message, self.svm.latest_blockhash());
+        self.svm.send_transaction(tx).unwrap();
+        self.svm.expire_blockhash();
+    }
+
+    /// A delegation program instruction signed by a player alone.
+    fn as_player(&mut self, ix: u64, accounts: Vec<AccountMeta>) -> Sent {
+        let player = self.seats[0].session.insecure_clone();
+        let instruction = Instruction {
+            program_id: DELEGATION,
+            accounts,
+            data: ix.to_le_bytes().to_vec(),
+        };
+        let message = Message::new(&[instruction], Some(&player.pubkey()));
+        let tx = Transaction::new(&[&player], message, self.svm.latest_blockhash());
+        let result = self.svm.send_transaction(tx);
+        self.svm.expire_blockhash();
+        result
+            .map(|_| ())
+            .map_err(|failed| format!("{:?}", failed.err))
+    }
+
+    fn request_accounts(&self) -> Vec<AccountMeta> {
+        vec![
+            AccountMeta::new(self.game, false),
+            AccountMeta::new_readonly(self.program, false),
+            AccountMeta::new(self.house, false),
+            AccountMeta::new(self.dlp_pda(REQUEST), false),
+            AccountMeta::new(self.dlp_pda(RECORD), false),
+            AccountMeta::new(self.dlp_pda(METADATA), false),
+            AccountMeta::new_readonly(SYSTEM, false),
+            AccountMeta::new_readonly(DELEGATION, false),
+        ]
+    }
+
+    fn rescue_accounts(&self) -> Vec<AccountMeta> {
+        let mut accounts = self.request_accounts();
+        accounts.extend([
+            AccountMeta::new(self.dlp_pda(COMMIT_STATE), false),
+            AccountMeta::new(self.dlp_pda(COMMIT_RECORD), false),
+            AccountMeta::new(self.house, false),
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(self.seats[0].purse, false),
+            AccountMeta::new(self.second_wallet(), false),
+        ]);
+        accounts
+    }
+
+    /// Sent by a bystander, to show the caller does not matter.
+    fn anyone(&mut self, ix: u64, accounts: Vec<AccountMeta>) -> Sent {
+        let bystander = Keypair::new();
+        self.svm
+            .airdrop(&bystander.pubkey(), LAMPORTS_PER_SOL)
+            .unwrap();
+        self.send(Base, &bystander, ix, &[], accounts)
+    }
+
+    fn request_rescue(&mut self) -> Sent {
+        let accounts = self.request_accounts();
+        self.anyone(REQUEST_RESCUE, accounts)
+    }
+
+    fn rescue(&mut self) -> Sent {
+        let accounts = self.rescue_accounts();
+        self.anyone(RESCUE, accounts)
+    }
+
+    /// A match that stopped moving mid draft, with its validator gone.
+    fn stranded(vs_bot: bool) -> Self {
+        let mut duel = Self::open(vs_bot);
+        duel.start();
+        duel.until_turn(0);
+        duel.pick();
+        duel.kill_validator();
+        duel
+    }
+
+    /// Past everything a rescue waits for.
+    fn request_and_wait(&mut self) {
+        self.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
+        self.request_rescue().unwrap();
+        self.skip_slots(REQUEST_SLOTS);
+    }
+
+    fn exists(&self, address: &Address) -> bool {
+        self.balance(address) > 0
+    }
+
     fn timeout(&mut self) -> Sent {
         let crank = self.seats[1].wallet.insecure_clone();
         let accounts = vec![AccountMeta::new(self.game, false)];
@@ -565,6 +823,90 @@ fn a_bot_nobody_moves_wins_in_the_end() {
 }
 
 #[test]
+fn a_match_past_its_end_is_a_draw() {
+    let mut duel = Duel::open(false);
+    let before = duel.balances();
+    assert_eq!(duel.ends_at(), MATCH_SECONDS as u64);
+    duel.start();
+    duel.wait(MATCH_SECONDS);
+    let mover = duel.mover();
+    let index = duel.data(Ephemeral)[POOL..POOL + 6]
+        .iter()
+        .position(|face| *face != 0)
+        .unwrap() as u8;
+    // The turn limit is long gone, so at the end itself the mover still loses.
+    duel.wait(1);
+
+    let error = duel.act(&mover, PICK, &[index, 0, 4]).unwrap_err();
+    assert!(error.contains(TOO_LATE), "{error}");
+    duel.timeout().unwrap();
+
+    assert_eq!(duel.data(Ephemeral)[OUTCOME], DRAW);
+    duel.close().unwrap();
+    duel.settle().unwrap();
+    duel.assert_paid_out(before);
+}
+
+#[test]
+fn a_tick_draws_a_bot_match_past_its_end_instead_of_moving_the_bot() {
+    let mut duel = Duel::open(true);
+    duel.start();
+    duel.until_turn(1);
+    duel.wait(MATCH_SECONDS + 1);
+
+    duel.tick().unwrap();
+
+    assert_eq!(duel.data(Ephemeral)[OUTCOME], DRAW);
+}
+
+#[test]
+fn a_late_oracle_answer_cannot_win_a_match_past_its_end() {
+    let mut duel = Duel::open(false);
+    duel.start();
+    while duel.data(Ephemeral)[PHASE] == DRAFT {
+        duel.pick();
+    }
+    // Just after a crank run, so the oracle's answer comes before the next one.
+    duel.pass(1);
+    let mover = duel.mover();
+    let accounts = duel.oracle_accounts(&mover, VRF, ER_QUEUE);
+    duel.send(Ephemeral, &mover, ROLL, &[], accounts).unwrap();
+    duel.wait(MATCH_SECONDS);
+
+    let slot = duel.svm.get_sysvar::<Clock>().slot;
+    let answered = duel.svm.warp_to_slot(slot + 1);
+
+    assert_eq!(answered.len(), 1);
+    assert!(answered[0].is_err(), "the roll landed");
+    assert_eq!(duel.data(Ephemeral)[PHASE], ROLLING);
+}
+
+#[test]
+fn a_match_cannot_start_after_its_deadline() {
+    let mut duel = Duel::open(false);
+    duel.wait(LOBBY_SECONDS + 1);
+    let opener = duel.seats[0].session.insecure_clone();
+
+    let error = duel.draw(&opener, START, &[]).unwrap_err();
+
+    assert!(error.contains(TOO_LATE), "{error}");
+}
+
+#[test]
+fn a_match_that_has_an_end_is_not_delegated_again() {
+    let mut duel = Duel::new(true);
+    // As a match that came back from the rollup unstarted would look.
+    let mut account = duel.svm.get_account(&duel.game).unwrap();
+    account.data[ENDS_AT] = 1;
+    duel.svm.set_account(duel.game, account).unwrap();
+    let validator = duel.svm.validator_identity();
+
+    let error = duel.delegate(validator).unwrap_err();
+
+    assert!(error.contains("Custom(0)"), "{error}");
+}
+
+#[test]
 fn a_tick_with_nothing_to_do_changes_nothing() {
     let mut duel = Duel::open(false);
     duel.start();
@@ -641,6 +983,18 @@ fn nobody_can_fake_the_randomness() {
         error.contains("InvalidSeeds") || error.contains("Signature"),
         "{error}"
     );
+}
+
+/// The local validator's key is public: whoever holds it could commit any result.
+#[test]
+fn a_deployed_build_refuses_the_test_validator() {
+    let mut duel = Duel::with_build(true, Build::Deploy);
+    let test_validator = duel.svm.validator_identity();
+
+    let error = duel.delegate(test_validator).unwrap_err();
+
+    assert!(error.contains("Custom(7)"), "{error}");
+    duel.delegate(DEVNET_VALIDATOR).unwrap();
 }
 
 #[test]
@@ -752,15 +1106,59 @@ fn a_player_pays_exactly_the_stake() {
 }
 
 #[test]
-fn moving_a_match_to_the_rollup_costs_the_session_only_the_fee() {
+fn the_house_pays_the_delegation_and_the_session_gains_nothing() {
     let mut duel = Duel::new(true);
     let session = duel.seats[0].session.pubkey();
     let before = duel.balance(&session);
+    let held = duel.balance(&duel.house);
     let validator = duel.svm.validator_identity();
 
     duel.delegate(validator).unwrap();
 
-    assert!(before - duel.balance(&session) <= 10_000);
+    assert_eq!(duel.rent_payer(), duel.house);
+    assert!(held > duel.balance(&duel.house));
+    assert_eq!(before - duel.balance(&session), SIGNATURE_FEE);
+
+    duel.play();
+    duel.pass(3);
+
+    assert!(duel.settled());
+    assert_eq!(before - duel.balance(&session), SIGNATURE_FEE);
+}
+
+#[test]
+fn only_a_player_can_delegate_and_only_with_the_real_house() {
+    let mut duel = Duel::new(true);
+    let validator = duel.svm.validator_identity();
+    let held = duel.balance(&duel.house);
+
+    let stranger = Keypair::new();
+    duel.svm
+        .airdrop(&stranger.pubkey(), LAMPORTS_PER_SOL)
+        .unwrap();
+    let mut accounts = duel.delegate_accounts(validator);
+    accounts[0].pubkey = stranger.pubkey();
+    let error = duel
+        .send(Base, &stranger, DELEGATE, &[], accounts)
+        .unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+
+    // 2 the owner program, 3 the buffer, 9 the house.
+    for index in [2, 3, 9] {
+        let mut accounts = duel.delegate_accounts(validator);
+        accounts[index].pubkey = Address::new_unique();
+        let error = duel.session_send(0, DELEGATE, &[], accounts).unwrap_err();
+        assert!(error.contains("InvalidSeeds"), "{index}: {error}");
+    }
+    // The delegation program checks its record and metadata.
+    for index in [4, 5] {
+        let mut accounts = duel.delegate_accounts(validator);
+        accounts[index].pubkey = Address::new_unique();
+        let sent = duel.session_send(0, DELEGATE, &[], accounts);
+        assert!(sent.is_err(), "{index}");
+    }
+
+    assert_eq!(duel.balance(&duel.house), held);
 }
 
 #[test]
@@ -848,4 +1246,279 @@ fn the_match_never_signs_for_a_program_the_caller_picks() {
 
         assert!(error.contains("InvalidSeeds"), "{index}: {error}");
     }
+}
+
+#[test]
+fn a_match_whose_validator_never_answers_gives_both_stakes_back() {
+    for vs_bot in [false, true] {
+        let mut duel = Duel::new(vs_bot);
+        if !vs_bot {
+            duel.join().unwrap();
+        }
+        let before = duel.balances();
+        let house = duel.balance(&duel.house);
+        let sessions = duel.seats.each_ref().map(|seat| seat.session.pubkey());
+        let validator = duel.svm.validator_identity();
+        duel.delegate(validator).unwrap();
+        duel.start();
+        let held = sessions.map(|session| duel.balance(&session));
+        duel.kill_validator();
+
+        duel.request_and_wait();
+        duel.rescue().unwrap();
+
+        let after = duel.balances();
+        assert_eq!(after[0] - before[0], STAKE, "{vs_bot}");
+        // The bot's stake was the house's, which also paid the delegation.
+        assert_eq!(after[1] - before[1], STAKE, "{vs_bot}");
+        assert_eq!(duel.balance(&duel.vault), 0);
+        if !vs_bot {
+            assert_eq!(duel.balance(&duel.house), house, "the house lost rent");
+        }
+        assert_eq!(sessions.map(|session| duel.balance(&session)), held);
+        for seed in [REQUEST, RECORD, METADATA] {
+            assert!(!duel.exists(&duel.dlp_pda(seed)));
+        }
+        let account = duel.svm.get_account(&duel.game).unwrap();
+        assert_eq!(account.owner, duel.program);
+        assert_eq!(account.data.len(), ENDS_AT + 8);
+        assert_eq!(account.data[PHASE], FINISHED);
+        assert_eq!(account.data[OUTCOME], DRAW);
+        assert_eq!(account.data[SETTLED], 1);
+    }
+}
+
+#[test]
+fn a_rescued_match_pays_nothing_more() {
+    let mut duel = Duel::stranded(false);
+    duel.request_and_wait();
+    duel.rescue().unwrap();
+    // As if someone had funded the vault again.
+    duel.svm.airdrop(&duel.vault, STAKE).unwrap();
+    let before = duel.balances();
+
+    assert!(duel.settle().unwrap_err().contains("Custom(5)"));
+    let player = duel.seats[0].session.pubkey();
+    let accounts = [vec![AccountMeta::new(player, true)], duel.payout_accounts()].concat();
+    let error = duel.session_send(0, CANCEL, &[], accounts).unwrap_err();
+    assert!(error.contains("Custom(0)"), "{error}");
+    assert!(duel.rescue().is_err(), "rescued twice");
+    assert!(duel.request_rescue().is_err(), "asked back again");
+
+    assert_eq!(duel.balances(), before);
+    assert_eq!(duel.balance(&duel.vault), STAKE);
+}
+
+#[test]
+fn a_healthy_match_cannot_be_asked_back() {
+    let mut duel = Duel::open(false);
+    duel.start();
+    let held = duel.balance(&duel.house);
+
+    let error = duel.request_rescue().unwrap_err();
+    assert!(error.contains("Custom(4)"), "{error}");
+
+    // The last second of the margin.
+    duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS - 1);
+    let error = duel.request_rescue().unwrap_err();
+    assert!(error.contains("Custom(4)"), "{error}");
+
+    assert!(!duel.exists(&duel.dlp_pda(REQUEST)));
+    assert_eq!(duel.balance(&duel.house), held);
+}
+
+#[test]
+fn only_a_delegated_match_with_an_end_can_be_asked_back() {
+    let mut duel = Duel::new(true);
+    duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
+    let error = duel.request_rescue().unwrap_err();
+    assert!(error.contains("InvalidAccountOwner"), "{error}");
+
+    let mut duel = Duel::open(true);
+    duel.kill_validator();
+    let mut account = duel.svm.get_account(&duel.game).unwrap();
+    account.data[ENDS_AT..ENDS_AT + 8].fill(0);
+    duel.svm.set_account(duel.game, account).unwrap();
+    duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
+
+    let error = duel.request_rescue().unwrap_err();
+
+    assert!(error.contains("Custom(0)"), "{error}");
+}
+
+#[test]
+fn a_request_needs_the_real_accounts_and_a_match_of_this_program() {
+    let mut duel = Duel::stranded(false);
+    duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
+    let held = duel.balance(&duel.house);
+
+    for index in [AT_PROGRAM, AT_HOUSE] {
+        let mut accounts = duel.request_accounts();
+        accounts[index].pubkey = Address::new_unique();
+        let error = duel.anyone(REQUEST_RESCUE, accounts).unwrap_err();
+        assert!(error.contains("InvalidSeeds"), "{index}: {error}");
+    }
+    // The delegation program checks its own accounts.
+    for index in AT_REQUEST..AT_REQUEST + 3 {
+        let mut accounts = duel.request_accounts();
+        accounts[index].pubkey = Address::new_unique();
+        assert!(duel.anyone(REQUEST_RESCUE, accounts).is_err(), "{index}");
+    }
+    // The same data at another address cannot sign.
+    let copy = Address::new_unique();
+    let account = duel.svm.get_account(&duel.game).unwrap();
+    duel.svm.set_account(copy, account).unwrap();
+    let mut accounts = duel.request_accounts();
+    accounts[0].pubkey = copy;
+    let error = duel.anyone(REQUEST_RESCUE, accounts).unwrap_err();
+    assert!(error.contains("PrivilegeEscalation"), "{error}");
+
+    assert_eq!(duel.balance(&duel.house), held);
+}
+
+/// The time gate and the refund are this program's, so nobody may go around it:
+/// both exits need the match to sign.
+#[test]
+fn a_player_cannot_drive_the_delegation_program_directly() {
+    let mut duel = Duel::stranded(false);
+    let player = duel.seats[0].session.pubkey();
+    let request = vec![
+        AccountMeta::new(player, true),
+        AccountMeta::new_readonly(duel.game, false),
+        AccountMeta::new_readonly(duel.program, false),
+        AccountMeta::new(duel.dlp_pda(REQUEST), false),
+        AccountMeta::new_readonly(duel.dlp_pda(RECORD), false),
+        AccountMeta::new(duel.dlp_pda(METADATA), false),
+        AccountMeta::new_readonly(SYSTEM, false),
+    ];
+    let error = duel.as_player(REQUEST_UNDELEGATION, request).unwrap_err();
+    assert!(error.contains("MissingRequiredSignature"), "{error}");
+
+    // With a real request timed out, the rollback still needs the match.
+    duel.request_and_wait();
+    let rollback = vec![
+        AccountMeta::new(duel.game, false),
+        AccountMeta::new_readonly(duel.program, false),
+        AccountMeta::new(duel.dlp_pda(REQUEST), false),
+        AccountMeta::new(duel.dlp_pda(RECORD), false),
+        AccountMeta::new(duel.dlp_pda(METADATA), false),
+        AccountMeta::new(duel.house, false),
+        AccountMeta::new(duel.dlp_pda(COMMIT_STATE), false),
+        AccountMeta::new(duel.dlp_pda(COMMIT_RECORD), false),
+        AccountMeta::new(player, true),
+    ];
+    let error = duel.as_player(ROLLBACK, rollback).unwrap_err();
+    assert!(error.contains("MissingRequiredSignature"), "{error}");
+}
+
+#[test]
+fn a_rescue_waits_for_the_request_to_time_out() {
+    let mut duel = Duel::stranded(false);
+    duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
+    let before = duel.balances();
+    assert!(duel.rescue().is_err(), "rescued without a request");
+
+    duel.request_rescue().unwrap();
+    duel.skip_slots(REQUEST_SLOTS - 1);
+    let error = duel.rescue().unwrap_err();
+    assert!(error.contains(NOT_EXPIRED), "{error}");
+    assert_eq!(duel.balances(), before);
+
+    duel.skip_slots(1);
+    duel.rescue().unwrap();
+}
+
+#[test]
+fn a_rescue_pays_nobody_else() {
+    let mut duel = Duel::stranded(false);
+    duel.request_and_wait();
+    let before = duel.balances();
+    let thief = Address::new_unique();
+    let (a, b) = (duel.seats[0].purse, duel.seats[1].purse);
+
+    let swaps = [
+        (AT_PROGRAM, thief),
+        (AT_HOUSE, thief),
+        (AT_VAULT, thief),
+        (AT_WALLET_A, thief),
+        (AT_WALLET_B, thief),
+        (AT_WALLET_A, b),
+        (AT_WALLET_B, a),
+    ];
+    for (index, wrong) in swaps {
+        let mut accounts = duel.rescue_accounts();
+        accounts[index].pubkey = wrong;
+        let error = duel.anyone(RESCUE, accounts).unwrap_err();
+        assert!(error.contains("InvalidSeeds"), "{index}: {error}");
+    }
+    // The delegation program checks its own accounts.
+    for index in [
+        AT_REQUEST,
+        AT_REQUEST + 1,
+        AT_REQUEST + 2,
+        AT_COMMIT_STATE,
+        AT_COMMIT_STATE + 1,
+    ] {
+        let mut accounts = duel.rescue_accounts();
+        accounts[index].pubkey = thief;
+        assert!(duel.anyone(RESCUE, accounts).is_err(), "{index}");
+    }
+    assert_eq!(duel.balances(), before);
+    assert_eq!(duel.balance(&duel.vault), 2 * STAKE);
+
+    duel.rescue().unwrap();
+}
+
+#[test]
+fn a_rescue_pays_a_result_solana_already_holds() {
+    let mut duel = Duel::stranded(false);
+    duel.commit_result(WIN_B);
+    duel.finalize_commit();
+    assert_eq!(duel.svm.get_account(&duel.game).unwrap().owner, DELEGATION);
+    let before = duel.balances();
+
+    duel.request_and_wait();
+    duel.rescue().unwrap();
+
+    assert_eq!(duel.balances(), [before[0], before[1] + 2 * STAKE]);
+    assert_eq!(duel.data(Base)[OUTCOME], WIN_B);
+}
+
+#[test]
+fn a_commit_that_was_never_finalized_is_thrown_away() {
+    let mut duel = Duel::stranded(false);
+    duel.commit_result(WIN_A);
+    duel.request_and_wait();
+    let validator = duel.svm.validator_identity();
+    let (state, record) = (duel.dlp_pda(COMMIT_STATE), duel.dlp_pda(COMMIT_RECORD));
+    let before = duel.balances();
+
+    // Its rent goes back to the validator and to nobody else.
+    assert!(duel.rescue().is_err());
+    let held = duel.balance(&validator);
+    let mut accounts = duel.rescue_accounts();
+    accounts[AT_REIMBURSEMENT].pubkey = validator;
+    duel.anyone(RESCUE, accounts).unwrap();
+
+    assert!(duel.balance(&validator) > held);
+    assert!(!duel.exists(&state) && !duel.exists(&record));
+    assert_eq!(duel.balances(), [before[0] + STAKE, before[1] + STAKE]);
+}
+
+/// A validator that answers may return the match in the middle of play.
+#[test]
+fn a_match_returned_unfinished_is_drawn_on_solana() {
+    let mut duel = Duel::stranded(false);
+    let before = duel.balances();
+    duel.wait(MATCH_SECONDS + RESCUE_MARGIN_SECONDS + 1);
+    let mut account = duel.svm.get_account(&duel.game).unwrap();
+    account.owner = duel.program;
+    duel.svm.set_account(duel.game, account).unwrap();
+
+    let caller = duel.seats[1].wallet.insecure_clone();
+    let claim = vec![AccountMeta::new(duel.game, false)];
+    duel.send(Base, &caller, CLAIM_TIMEOUT, &[], claim).unwrap();
+    duel.settle().unwrap();
+
+    assert_eq!(duel.balances(), [before[0] + STAKE, before[1] + STAKE]);
 }

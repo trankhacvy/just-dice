@@ -7,18 +7,15 @@ use dice_duel_rules::{bot_pick, bot_reroll, Phase};
 use ephemeral_rollups_pinocchio::intent_bundle::{
     ActionArgs, CallHandler, MagicIntentBundleBuilder, ShortAccountMeta,
 };
-use pinocchio::{
-    cpi::{Seed, Signer},
-    error::ProgramError,
-    AccountView, Address, ProgramResult,
-};
+use pinocchio::{cpi::Signer, error::ProgramError, AccountView, Address, ProgramResult};
 
 use super::money::{find_vault, second_wallet};
 use super::play::Vrf;
 use super::{
-    crank, expiry, is_bot_turn, next_deadline, now, rule, waits_on_oracle, Error, TURN_SECONDS,
+    crank, expiry, is_bot_turn, is_over_time, next_deadline, now, rule, waits_on_oracle, Error,
+    MatchSigner, TURN_SECONDS,
 };
-use crate::state::{load, store, Meta, MATCH_SEED};
+use crate::state::{load, store, Meta};
 use crate::Ix;
 
 /// Pauses before the bot moves, so that a person can follow what happened. The
@@ -63,7 +60,8 @@ pub fn tick(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let now = now()?;
 
     // A tick moves the bot however late it is: only `claim_timeout` gives up on it.
-    let bot_can_move = is_bot_turn(&game, &meta) && !waits_on_oracle(&game);
+    let bot_can_move =
+        is_bot_turn(&game, &meta) && !waits_on_oracle(&game) && !is_over_time(&meta, now);
     if let Some(outcome) = expiry(&game, &meta, now).filter(|_| !bot_can_move) {
         game.finish(outcome);
         return store(match_account, &game, &meta);
@@ -137,14 +135,8 @@ fn close_and_pay(
         callback: None,
     }];
 
-    let match_id = meta.match_id.to_le_bytes();
-    let bump = [meta.bump];
-    let seeds = [
-        Seed::from(MATCH_SEED),
-        Seed::from(meta.creator().as_ref()),
-        Seed::from(&match_id),
-        Seed::from(&bump),
-    ];
+    let signer = MatchSigner::of(meta);
+    let seeds = signer.seeds();
     let mut data = [0_u8; INTENT_BUNDLE_SIZE];
     MagicIntentBundleBuilder::new(*match_account, *magic_context, *magic_program)
         .commit_and_undelegate(core::slice::from_ref(match_account))

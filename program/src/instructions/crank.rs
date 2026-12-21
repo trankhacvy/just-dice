@@ -2,14 +2,12 @@
 
 use ephemeral_rollups_pinocchio::crank::{CrankInstruction, ScheduleCrankCpi};
 use pinocchio::{
-    cpi::{Seed, Signer},
-    instruction::InstructionAccount,
-    AccountView, Address, ProgramResult,
+    cpi::Signer, instruction::InstructionAccount, AccountView, Address, ProgramResult,
 };
 
 use crate::instructions::money::require_address;
-use crate::instructions::Error;
-use crate::state::{Meta, MATCH_SEED};
+use crate::instructions::{Error, MatchSigner};
+use crate::state::Meta;
 use crate::Ix;
 
 pub const ACCOUNTS: usize = 9;
@@ -65,14 +63,8 @@ pub fn schedule(
     let tag = (Ix::Tick as u64).to_le_bytes();
     let instructions = [CrankInstruction::new(*program_id, &metas, &tag)];
 
-    let match_id = meta.match_id.to_le_bytes();
-    let bump = [meta.bump];
-    let seeds = [
-        Seed::from(MATCH_SEED),
-        Seed::from(meta.creator().as_ref()),
-        Seed::from(&match_id),
-        Seed::from(&bump),
-    ];
+    let signer = MatchSigner::of(meta);
+    let seeds = signer.seeds();
     let mut data = [0_u8; DATA_LEN];
     ScheduleCrankCpi::builder(*match_account, *magic_program)
         .task_id(meta.match_id as i64)

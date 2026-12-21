@@ -13,9 +13,10 @@ use pinocchio::{
 };
 
 use super::{
-    crank, expiry, is_player, next_deadline, now, require_signer, rule, waits_on_oracle, Error,
+    crank, expiry, is_player, next_deadline, now, require_in_time, require_signer, rule,
+    waits_on_oracle, Error, MatchSigner,
 };
-use crate::state::{load, store, Meta, MATCH_SEED};
+use crate::state::{load, store, Meta};
 use crate::Ix;
 
 const KEEP: u8 = u8::MAX;
@@ -37,7 +38,7 @@ fn require_mover(signer: &AccountView, game: &Game, meta: &Meta) -> ProgramResul
     if !meta.controls(game.turn, signer.address()) {
         return Err(Error::NotYourMove.into());
     }
-    Ok(())
+    require_in_time(meta)
 }
 
 fn require_player(signer: &AccountView, meta: &Meta) -> ProgramResult {
@@ -113,14 +114,8 @@ impl<'a> Vrf<'a> {
         let mut request = [0_u8; RequestRandomness::serialized_size_for(8, 1, 4)];
 
         // The match pays when nobody signs, so it has to sign for itself.
-        let match_id = meta.match_id.to_le_bytes();
-        let match_bump = [meta.bump];
-        let match_seeds = [
-            Seed::from(MATCH_SEED),
-            Seed::from(meta.creator().as_ref()),
-            Seed::from(&match_id),
-            Seed::from(&match_bump),
-        ];
+        let signer = MatchSigner::of(meta);
+        let match_seeds = signer.seeds();
 
         RequestRandomnessCpi {
             payer: self.signer,
@@ -162,6 +157,9 @@ pub fn start(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     require_player(vrf.signer, &meta)?;
     if !meta.has_both_players() {
         return Err(Error::WrongPhase.into());
+    }
+    if now()? > meta.deadline {
+        return Err(Error::TooLate.into());
     }
     game.start().map_err(rule)?;
 
@@ -265,6 +263,7 @@ pub fn callback_randomness(
     if nonce != meta.nonce.to_le_bytes() {
         return Err(Error::StaleRandomness.into());
     }
+    require_in_time(&meta)?;
 
     let mut rng = Rng::new(*randomness);
     match game.phase {
