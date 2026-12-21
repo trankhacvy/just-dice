@@ -186,14 +186,31 @@ impl Duel {
         duel
     }
 
-    /// `signer` sets the session of the purse of `seat`.
+    /// `signer` sets the session of the purse of `seat`, with no limit.
     fn fund(&mut self, signer: usize, seat: usize, session: &Address) -> Sent {
+        self.fund_with(signer, seat, session, u64::MAX, u64::MAX)
+    }
+
+    fn fund_with(
+        &mut self,
+        signer: usize,
+        seat: usize,
+        session: &Address,
+        expires_at: u64,
+        budget: u64,
+    ) -> Sent {
+        let data = [
+            &session.to_bytes()[..],
+            &expires_at.to_le_bytes(),
+            &budget.to_le_bytes(),
+        ]
+        .concat();
         let accounts = vec![
             AccountMeta::new(self.seats[signer].wallet.pubkey(), true),
             AccountMeta::new(self.seats[seat].purse, false),
             AccountMeta::new_readonly(SYSTEM, false),
         ];
-        self.wallet_send(signer, FUND, &session.to_bytes(), accounts)
+        self.wallet_send(signer, FUND, &data, accounts)
     }
 
     fn withdraw(&mut self, signer: usize, seat: usize, lamports: u64) -> Sent {
@@ -1108,6 +1125,58 @@ fn only_the_owner_chooses_the_session() {
     let error = duel.fund(1, 0, &session).unwrap_err();
 
     assert!(error.contains("InvalidSeeds"), "{error}");
+}
+
+#[test]
+fn a_session_cannot_stake_past_its_budget() {
+    let mut duel = Duel::new();
+    let session = duel.seats[0].session.pubkey();
+    // The match made by `new` already took one stake.
+    duel.fund_with(0, 0, &session, u64::MAX, STAKE).unwrap();
+    duel.create(0, 2).unwrap();
+
+    let error = duel.create(0, 3).unwrap_err();
+
+    assert!(error.contains("Custom(12)"), "{error}");
+}
+
+#[test]
+fn the_budget_covers_joining_too() {
+    let mut duel = Duel::new();
+    let session = duel.seats[1].session.pubkey();
+    duel.fund_with(1, 1, &session, u64::MAX, STAKE - 1).unwrap();
+
+    let error = duel.join().unwrap_err();
+
+    assert!(error.contains("Custom(12)"), "{error}");
+}
+
+#[test]
+fn an_expired_session_cannot_stake() {
+    let mut duel = Duel::new();
+    let session = duel.seats[0].session.pubkey();
+    let now = duel.svm.get_sysvar::<Clock>().unix_timestamp as u64;
+    duel.fund_with(0, 0, &session, now + 100, u64::MAX).unwrap();
+    duel.create(0, 2).unwrap();
+    duel.wait(101);
+
+    let error = duel.create(0, 3).unwrap_err();
+
+    assert!(error.contains("Custom(11)"), "{error}");
+}
+
+#[test]
+fn funding_again_renews_an_expired_session() {
+    let mut duel = Duel::new();
+    let session = duel.seats[0].session.pubkey();
+    let now = duel.svm.get_sysvar::<Clock>().unix_timestamp as u64;
+    duel.fund_with(0, 0, &session, now + 100, u64::MAX).unwrap();
+    duel.wait(101);
+    assert!(duel.create(0, 2).is_err());
+
+    duel.fund(0, 0, &session).unwrap();
+
+    duel.create(0, 2).unwrap();
 }
 
 #[test]

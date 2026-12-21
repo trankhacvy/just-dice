@@ -17,12 +17,19 @@ const STALLED_MS = 12_000;
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
   "Stake must be 0.01 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
-  "Unknown validator", "Unknown oracle", "Too late",
+  "Unknown validator", "Unknown oracle", "Too late", "Bot matches are practice only",
+  "Your session ran out. Approve again", "Your session budget is used up. Approve again",
 ];
 
 /** The session pays network fees. */
 const GAS_TARGET = 15_000_000;
 const GAS_MIN = 6_000_000;
+/** How long one approval lets this device stake. */
+const SESSION_SECONDS = 7 * 24 * 60 * 60;
+/** The most one approval lets this device stake in total, whatever the purse holds. */
+const SESSION_BUDGET = 1_000_000_000;
+/** A session with less budget left cannot stake the lowest stake. */
+const MIN_BUDGET = 10_000_000;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -66,7 +73,12 @@ export class Client {
   /** Whether this device's session may stake from the purse. */
   async ready() {
     const account = await this.base.getAccountInfo(this.purse, "confirmed");
-    return !!account && Buffer.from(account.data).equals(this.session.publicKey.toBuffer());
+    if (account?.data.length !== program.PURSE_LEN) return false;
+
+    const held = program.sessionOf(account.data);
+    return held.key.equals(this.session.publicKey)
+      && held.expiresAt > Date.now() / 1000
+      && held.budget >= MIN_BUDGET;
   }
 
   /**
@@ -81,7 +93,8 @@ export class Client {
 
     const held = await this.base.getBalance(session);
     const gas = held < GAS_MIN ? GAS_TARGET - held : 0;
-    const instructions = [program.fund(owner, session)];
+    const expiresAt = Math.floor(Date.now() / 1000) + SESSION_SECONDS;
+    const instructions = [program.fund(owner, session, expiresAt, SESSION_BUDGET)];
     if (lamports > 0) instructions.push(transfer(owner, this.purse, lamports));
     if (gas > 0) instructions.push(transfer(owner, session, gas));
 
