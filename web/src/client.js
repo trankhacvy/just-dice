@@ -287,6 +287,13 @@ export class Client {
     return this.until(() => this.state.phase === Phase.FINISHED, "refund");
   }
 
+  /** Gives the rent of a paid match back to the house. Fails quietly if someone already did. */
+  async closeMatch() {
+    if (!this.state?.settled || this.delegated) return;
+
+    await this.onBase(program.closeMatch(this.match));
+  }
+
   async move(ix, data) {
     const before = this.raw;
     await this.onRollup(program.move(ix, this.session.publicKey, this.match, data));

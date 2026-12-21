@@ -17,7 +17,7 @@ const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111")
 export const Ix = Object.freeze({
   CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
   COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13, FUND: 14, WITHDRAW: 15,
-  REQUEST_RESCUE: 16, RESCUE: 17,
+  REQUEST_RESCUE: 16, RESCUE: 17, CLOSE_MATCH: 18,
 });
 export const Phase = Object.freeze({
   LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
@@ -170,6 +170,10 @@ export const settle = (match, state) => {
     meta(SystemProgram.programId),
   ]);
 };
+
+/** Closes a paid match and gives its rent back to the house. Nobody has to sign. */
+export const closeMatch = (match) =>
+  build(Ix.CLOSE_MATCH, [meta(match, true), meta(HOUSE, true)]);
 
 export const cancel = (wallet, match, state) => {
   const [a, b] = payees(state);

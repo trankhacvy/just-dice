@@ -6,6 +6,7 @@ use pinocchio::{
     error::ProgramError,
     AccountView, Address, ProgramResult,
 };
+use ephemeral_rollups_pinocchio::utils::close_pda_acc;
 use pinocchio_system::instructions::Transfer;
 
 use super::Error;
@@ -107,6 +108,23 @@ pub fn pay_out(
 }
 
 /// Anyone may call: the money only goes to the recorded players.
+/// Closes a settled match and returns its rent to the house, which paid it. Nobody
+/// signs: the money can only go to the house, and only once the match is paid.
+pub fn close_match(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
+    let [match_account, house] = accounts else {
+        return Err(ProgramError::NotEnoughAccountKeys);
+    };
+    require_house(program_id, house)?;
+
+    // A match still delegated is owned by the delegation program, so it fails here.
+    let (_, meta) = load(program_id, match_account)?;
+    if !meta.settled {
+        return Err(Error::WrongPhase.into());
+    }
+
+    close_pda_acc(house, match_account)
+}
+
 pub fn settle(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     // As a Magic Action, the delegation program appends accounts of its own.
     let [match_account, vault, wallet_a, wallet_b, _system_program, ..] = accounts else {

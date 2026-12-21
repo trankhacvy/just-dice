@@ -127,11 +127,12 @@ async function resume() {
   if (chain.state.settled || (chain.seat < 0 && full)) chain.forget();
 }
 
-function leave() {
+async function leave() {
   practice.forget();
   client = chain;
   localStorage.removeItem(matchKey());
   invite = "";
+  await chain.closeMatch().catch((failure) => console.warn(failure));
   chain.forget();
 }
 

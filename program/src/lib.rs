@@ -34,6 +34,7 @@ pub enum Ix {
     Withdraw = 15,
     RequestRescue = 16,
     Rescue = 17,
+    CloseMatch = 18,
 }
 
 /// Fixed by the delegation program.
@@ -72,6 +73,7 @@ pub fn process_instruction(
         x if x == Ix::Withdraw as u64 => withdraw(program_id, accounts, payload),
         x if x == Ix::RequestRescue as u64 => request_rescue(program_id, accounts),
         x if x == Ix::Rescue as u64 => rescue(program_id, accounts),
+        x if x == Ix::CloseMatch as u64 => close_match(program_id, accounts),
         x if x == Ix::CallbackRandomness as u64 => {
             callback_randomness(program_id, accounts, payload)
         }

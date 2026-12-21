@@ -34,6 +34,7 @@ const FUND: u64 = 14;
 const WITHDRAW: u64 = 15;
 const REQUEST_RESCUE: u64 = 16;
 const RESCUE: u64 = 17;
+const CLOSE_MATCH: u64 = 18;
 
 /// How long after its end a match waits for its validator, and how long the
 /// delegation program then waits for the answer to a request.
@@ -538,6 +539,26 @@ impl Duel {
         self.send(Base, &crank, SETTLE, &[], accounts)
     }
 
+    /// A match that never left Solana, cancelled and refunded. The test chain does not
+    /// hand a delegated match back to the program, so this is the paid match it can hold.
+    fn cancel_by_hand(&mut self) {
+        self.join().unwrap();
+        let signer = self.seats[1].session.pubkey();
+        let accounts = [vec![AccountMeta::new(signer, true)], self.payout_accounts()].concat();
+        self.session_send(1, CANCEL, &[], accounts).unwrap();
+    }
+
+    /// Closed by a bystander: only the house can receive the rent.
+    fn close_match_to(&mut self, house: Address) -> Sent {
+        let crank = Keypair::new();
+        self.svm.airdrop(&crank.pubkey(), LAMPORTS_PER_SOL).unwrap();
+        let accounts = vec![
+            AccountMeta::new(self.game, false),
+            AccountMeta::new(house, false),
+        ];
+        self.send(Base, &crank, CLOSE_MATCH, &[], accounts)
+    }
+
     fn balance(&self, address: &Address) -> u64 {
         self.svm.get_balance(address).unwrap_or(0)
     }
@@ -766,6 +787,65 @@ fn a_finished_match_can_still_be_closed_and_settled_by_hand() {
     duel.settle().unwrap();
 
     duel.assert_paid_out(before);
+}
+
+#[test]
+fn a_settled_match_is_closed_and_its_rent_goes_back_to_the_house() {
+    let mut duel = Duel::new();
+    duel.cancel_by_hand();
+    assert!(duel.settled());
+    let rent = duel.balance(&duel.game);
+    let house = duel.balance(&duel.house);
+
+    duel.close_match_to(duel.house).unwrap();
+
+    assert_eq!(duel.balance(&duel.game), 0);
+    assert_eq!(duel.balance(&duel.house), house + rent);
+    assert!(duel.close_match_to(duel.house).is_err(), "closed twice");
+}
+
+#[test]
+fn only_a_paid_match_can_be_closed() {
+    let mut duel = Duel::new();
+    duel.join().unwrap();
+    let rent = duel.balance(&duel.game);
+
+    // Staked and waiting to start.
+    let error = duel.close_match_to(duel.house).unwrap_err();
+    assert!(error.contains("Custom(0)"), "{error}");
+
+    // Delegated.
+    let validator = duel.svm.validator_identity();
+    duel.delegate(validator).unwrap();
+    assert!(duel.close_match_to(duel.house).is_err());
+    assert_eq!(duel.balance(&duel.game), rent);
+}
+
+#[test]
+fn a_closed_match_pays_only_the_house() {
+    let mut duel = Duel::new();
+    duel.cancel_by_hand();
+    let rent = duel.balance(&duel.game);
+
+    for wrong in [duel.seats[0].purse, duel.seats[0].wallet.pubkey(), duel.vault] {
+        let error = duel.close_match_to(wrong).unwrap_err();
+        assert!(error.contains("InvalidSeeds"), "{error}");
+    }
+
+    assert_eq!(duel.balance(&duel.game), rent);
+}
+
+#[test]
+fn a_rescued_match_can_be_closed_too() {
+    let mut duel = Duel::stranded();
+    duel.request_and_wait();
+    duel.rescue().unwrap();
+    let rent = duel.balance(&duel.game);
+    let house = duel.balance(&duel.house);
+
+    duel.close_match_to(duel.house).unwrap();
+
+    assert_eq!(duel.balance(&duel.house), house + rent);
 }
 
 #[test]
