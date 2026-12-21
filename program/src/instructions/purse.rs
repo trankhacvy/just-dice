@@ -111,14 +111,19 @@ fn read_u64(data: &[u8], at: usize) -> u64 {
 
 /// Moves a stake out of the purse and lowers what the session may still stake.
 /// Only a session key stakes, so only this path spends the budget.
-pub fn stake(purse: &AccountView, vault: &AccountView, lamports: u64) -> ProgramResult {
+pub fn stake(
+    purse: &AccountView,
+    vault: &AccountView,
+    lamports: u64,
+    match_cost: u64,
+) -> ProgramResult {
     let left = read_u64(&purse.try_borrow()?, BUDGET);
     let Some(left) = left.checked_sub(lamports) else {
         return Err(Error::OverBudget.into());
     };
     purse.try_borrow_mut()?[BUDGET..BUDGET + 8].copy_from_slice(&left.to_le_bytes());
 
-    debit(purse, vault, lamports)
+    debit(purse, vault, lamports + match_cost)
 }
 
 /// Moves lamports out of a purse, never below its rent. Call it after every CPI:

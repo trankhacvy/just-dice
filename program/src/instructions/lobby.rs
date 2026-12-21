@@ -7,7 +7,8 @@ use pinocchio::{
 };
 
 use super::money::{
-    find_vault, house_deposit, pay_out, require_address, second_wallet, MAX_STAKE, MIN_STAKE,
+    find_vault, house_deposit, refund, require_address, second_wallet, MATCH_COST, MAX_STAKE,
+    MIN_STAKE,
 };
 use super::purse::{require_session, stake as stake_from};
 use super::{create_owned, is_player, lobby_deadline, now, require_signer, Error};
@@ -87,7 +88,7 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     };
     store(match_account, &Game::default(), &meta)?;
 
-    stake_from(purse, vault, stake)
+    stake_from(purse, vault, stake, MATCH_COST)
 }
 
 pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
@@ -107,7 +108,7 @@ pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     meta.deadline = lobby_deadline()?;
     store(match_account, &game, &meta)?;
 
-    stake_from(purse, vault, meta.stake)
+    stake_from(purse, vault, meta.stake, MATCH_COST)
 }
 
 /// Refunds a match still in the lobby on Solana. Either player may cancel, and
@@ -139,7 +140,7 @@ pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     meta.settled = true;
     store(match_account, &game, &meta)?;
 
-    pay_out(
+    refund(
         program_id,
         match_account,
         vault,

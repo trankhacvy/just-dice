@@ -24,6 +24,8 @@ export const Phase = Object.freeze({
 });
 export const WAITING = [Phase.DEALING, Phase.ROLLING, Phase.RESOLVING];
 export const KEEP = 255;
+/** What each player also pays per match, in lamports. It covers the rollup session. */
+export const MATCH_COST = 1_500_000;
 /** Seconds past the deadline before a match the oracle abandoned can be voided. */
 export const STALL_SECONDS = 300;
 /** Seconds past its end before a delegated match can be asked back from its validator. */
@@ -58,6 +60,7 @@ export const matchAddress = (creator, matchId) =>
   find([Buffer.from("match"), creator.toBuffer(), u64(matchId)]);
 export const vaultAddress = (match) => find([Buffer.from("vault"), match.toBuffer()]);
 export const HOUSE = find([Buffer.from("house")]);
+export const TREASURY = find([Buffer.from("treasury")]);
 /** An account the delegation program keeps about a match. */
 const delegationAddress = (seed, match) => find([Buffer.from(seed), match.toBuffer()], DELEGATION);
 export const requestAddress = (match) => delegationAddress("undelegation-request", match);
@@ -167,7 +170,7 @@ export const settle = (match, state) => {
   const [a, b] = payees(state);
   return build(Ix.SETTLE, [
     meta(match, true), meta(vaultAddress(match), true), meta(a, true), meta(b, true),
-    meta(SystemProgram.programId),
+    meta(SystemProgram.programId), meta(HOUSE, true), meta(TREASURY, true),
   ]);
 };
 
@@ -203,6 +206,7 @@ export const rescue = (match, state, reimbursement) => {
     ...rescueKeys(match),
     meta(delegationAddress("state-diff", match), true), meta(commitRecordAddress(match), true),
     meta(reimbursement, true), meta(vaultAddress(match), true), meta(a, true), meta(b, true),
+    meta(TREASURY, true),
   ]);
 };
 

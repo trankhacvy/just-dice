@@ -16,7 +16,7 @@ const STALLED_MS = 12_000;
 
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
-  "Stake must be 0.01 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
+  "Stake must be 0.05 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
   "Unknown validator", "Unknown oracle", "Too late", "Bot matches are practice only",
   "Your session ran out. Approve again", "Your session budget is used up. Approve again",
 ];
@@ -29,7 +29,7 @@ const SESSION_SECONDS = 7 * 24 * 60 * 60;
 /** The most one approval lets this device stake in total, whatever the purse holds. */
 const SESSION_BUDGET = 1_000_000_000;
 /** A session with less budget left cannot stake the lowest stake. */
-const MIN_BUDGET = 10_000_000;
+const MIN_BUDGET = 50_000_000;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 

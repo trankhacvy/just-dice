@@ -1,4 +1,5 @@
 PORT ?= 8765
+GODOT ?= godot
 # The system compiler: a shell with another SDKROOT breaks the native test build.
 HOST_ENV := CC=/usr/bin/clang SDKROOT=$$(xcrun --show-sdk-path)
 SBF := cargo build-sbf --tools-version v1.54 --arch v3
@@ -30,6 +31,9 @@ check: test
 	@mkdir -p build
 	@cd web && npm run build > ../$(LOG) 2>&1 || { tail -20 ../$(LOG); echo "check: build failed"; exit 1; }
 	@if grep -E 'SCRIPT ERROR|Parse Error|Compile Error|✘' $(LOG); then echo "check: build has errors"; exit 1; fi
+# The export does not parse every script, so load them as the game does.
+	@$(GODOT) --headless --path godot --quit > build/godot.log 2>&1; \
+		if grep -E 'SCRIPT ERROR|Parse Error|Failed to load' build/godot.log; then echo "check: a script does not load"; exit 1; fi
 	@echo "check: passed"
 
 devnet:

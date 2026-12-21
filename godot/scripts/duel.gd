@@ -11,7 +11,7 @@ const BOT_DELAY := 0.9
 ## Nhãn busy của window.duel khi đang vào trận.
 const ENTERING := ["Staking", "Joining"]
 const STUCK_SECONDS := 15.0
-const STAKES := [0.02, 0.05, 0.1]
+const STAKES := [0.05, 0.1]
 ## Thứ tự draft: A B B A A B, tính từ người chọn trước.
 const SNAKE := [0, 1, 1, 0, 0, 1]
 const FOE := preload("res://scenes/foe_doi.tscn")
@@ -128,7 +128,7 @@ func _guest() -> bool:
 
 
 func _poor(amount: float) -> bool:
-	return not snap.account.ready or float(snap.wallet.sol) < amount - 0.0001
+	return not snap.account.ready or float(snap.wallet.sol) < amount + float(snap.matchCost) - 0.0001
 
 
 # ---------- chọn màn ----------
@@ -333,10 +333,12 @@ func _draw_home() -> void:
 	_monster(Vector2(360, 760), 0.95)
 	DuelUi.label(_screen, "DICE DUEL", Rect2(0, 160, 720, 130), 124, DuelUi.GOLD)
 
+	# Chips are 180 wide with a 24 gap, centred on the 720 wide screen.
+	var left := (720 - (STAKES.size() * 180 + (STAKES.size() - 1) * 24)) / 2
 	for i in STAKES.size():
 		var amount: float = STAKES[i]
 		var on := is_equal_approx(amount, stake)
-		var rect := Rect2(66 + i * 204, 986, 180, 88)
+		var rect := Rect2(left + i * 204, 986, 180, 88)
 		var option := DuelUi.button(_screen, load("res://assets/ui/shop/frame-price.png"), rect, "", 10,
 			func(): stake = amount)
 		option.modulate = Color.WHITE if on else Color(0.5, 0.45, 0.45)
@@ -355,6 +357,7 @@ func _draw_home() -> void:
 		_run("challenge", [stake])
 	DuelUi.button(_screen, load("res://assets/ui/shop/button-blue.png"), Rect2(170, 1110, 380, 112),
 		"CHALLENGE A FRIEND", 36, challenge, snap.busy != "")
+	DuelUi.label(_screen, "+ %s SOL match cost each" % str(snap.matchCost), Rect2(0, 1232, 720, 36), 26, DuelUi.DIM)
 
 
 func _draw_waiting() -> void:
