@@ -368,7 +368,7 @@ export class Client {
    * Stakes on a new match. `before` and `after` make instructions for its address, in the
    * same transaction. The id is when it was made, unless both players must know it.
    */
-  async place(stake, { id, before = () => [], after = () => [] } = {}) {
+  async place(stake, { id, rematch = null, before = () => [], after = () => [] } = {}) {
     await this.syncClock();
     const matchId = id ?? Math.round(this.now() * 1000);
     const session = this.session.publicKey;
@@ -381,13 +381,15 @@ export class Client {
     // Follow it before the stake leaves: a transaction we lose sight of may still land.
     this.forget();
     this.follow(match);
+    this.rematching = rematch;
     this.placed();
     try {
       await this.onBase(...instructions);
     } catch (failure) {
       if (!failure.refused) throw failure;
 
-      this.unplaced();
+      // Another tab may have made this very match. Then the page must keep its address.
+      if (!(await this.base.getAccountInfo(match, "confirmed"))) this.unplaced();
       this.forget();
       throw failure;
     }
@@ -539,7 +541,11 @@ export class Client {
   async rivalOffer({ rival, id, stake }) {
     const address = program.matchAddress(rival, id);
     const state = await this.waiting(address);
-    return state?.stake === stake ? address : null;
+    if (state?.stake !== stake) return null;
+
+    // An older one was left behind by a page that closed. Nobody would start that match.
+    const madeAt = state.deadline - program.LOBBY_SECONDS;
+    return this.now() < madeAt + REMATCH_SECONDS ? address : null;
   }
 
   /** Plays the same rival at the same stake: joins their offer, or makes one. */
@@ -551,21 +557,34 @@ export class Client {
     const offer = await this.rivalOffer(next);
     // Its rent goes back to the house. Either player may do it, so losing the race is fine.
     this.onBase(program.closeMatch(old)).catch(() => {});
-    if (offer) return this.joinOffer(offer);
+    if (offer) return this.joinOffer(offer, next.stake);
 
-    const mine = await this.base.getAccountInfo(program.matchAddress(this.purse, next.id), "confirmed");
+    const address = program.matchAddress(this.purse, next.id);
+    const mine = await this.base.getAccountInfo(address, "confirmed");
+    if (mine && !this.takenBack(mine)) {
+      // Another tab made the offer already.
+      await this.open(address);
+      this.rematching = next;
+      return;
+    }
     // An offer we took back earlier still holds the address until it is closed.
     const before = (match) => (mine ? [program.closeMatch(match)] : []);
-    try {
-      await this.place(next.stake, { id: next.id, before });
-    } finally {
-      // Also when we lost sight of the stake: it may land, and then it waits as an offer.
-      if (this.match) this.rematching = next;
-    }
+    await this.place(next.stake, { id: next.id, rematch: next, before });
   }
 
-  async joinOffer(offer) {
+  /** Whether an account is a match of ours that was cancelled and not closed yet. */
+  takenBack(account) {
+    if (!account.owner.equals(program.PROGRAM)) return false;
+
+    return program.decode(Buffer.from(account.data)).settled;
+  }
+
+  async joinOffer(offer, stake) {
     await this.open(offer);
+    if (this.state?.stake !== stake) {
+      this.forget();
+      throw new Error("Your rival left");
+    }
     try {
       await this.join();
     } catch (failure) {
@@ -609,7 +628,7 @@ export class Client {
 
     await this.closeMatch().catch(() => {});
     const offer = await this.rivalOffer(next);
-    if (offer) return this.joinOffer(offer);
+    if (offer) return this.joinOffer(offer, next.stake);
     this.unanswered = true;
   }
 

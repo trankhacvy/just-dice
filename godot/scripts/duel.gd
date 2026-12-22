@@ -175,7 +175,9 @@ func _apply() -> void:
 		int(state.seat), state.joined, state.settled, picked, reroll, snap.busy, state.canClaim,
 		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling(), state.payoutLate, snap.payout,
 		"%s %s %s" % [DuelTutor.active(state), state.rematch.can, state.rematch.offered]]
-	if phase == Phase.FINISHED:
+	# Giving up our own offer to join the rival looks finished for a moment.
+	var moving: bool = snap.busy in ENTERING and not state.joined
+	if phase == Phase.FINISHED and not moving:
 		_show("result", key, _draw_result)
 	elif state.askStart and snap.busy == "":
 		_show("found", "", _draw_found)
@@ -675,7 +677,7 @@ func _draw_result() -> void:
 		amount = "Stake returned"
 
 	var veil := ColorRect.new()
-	veil.color = Color(0, 0, 0, 0.74)
+	veil.color = Color(0, 0, 0, 0.86)
 	veil.size = Vector2(720, 1280)
 	_screen.add_child(veil)
 	DuelUi.label(_screen, title, Rect2(0, 310, 720, 160), 136 if state.joined else 100,

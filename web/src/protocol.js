@@ -35,6 +35,8 @@ export const RESCUE_MARGIN_SECONDS = 30 * 60;
 /** Seconds a creator has to start once the match is delegated. */
 export const QUEUED_START_SECONDS = 60;
 export const INVITED_START_SECONDS = 300;
+/** Seconds an open match waits before anyone may cancel it. Its deadline is this long after it was made. */
+export const LOBBY_SECONDS = 15 * 60;
 /** Seconds an entry in a stake's queue counts as someone waiting. */
 export const QUEUE_FRESH_SECONDS = 120;
 /** The delegation program's record of such a request. */

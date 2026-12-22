@@ -129,19 +129,19 @@ chain.onPlaced = (match) => {
 
   remember();
   localStorage.setItem(storageKey("placed"), String(Date.now()));
+  rememberRematch();
 };
 
 const rematchKey = () => storageKey("rematch");
 
-/** Offers or accepts a rematch. The offer is saved, so that a reload still takes it back in time. */
+/** An offer of a rematch is saved, so that a reload still takes it back in time. */
+function rememberRematch() {
+  const next = chain.rematching;
+  if (next) localStorage.setItem(rematchKey(), JSON.stringify({ ...next, rival: next.rival.toBase58() }));
+}
+
 async function rematch() {
-  try {
-    await client.rematch();
-  } finally {
-    remember();
-    const next = client.rematching;
-    if (next) localStorage.setItem(rematchKey(), JSON.stringify({ ...next, rival: next.rival.toBase58() }));
-  }
+  await client.rematch().finally(remember);
   dropInvite();
 }
 
@@ -356,9 +356,9 @@ async function follow() {
   await client.findPayout();
   const step = await client.tendRematch();
   if (step === EXPIRE) return run("expire");
-  if (step === MEET) return run("meet");
-  // A hidden page cannot start a match, so it lets its place go stale until it is seen again.
+  // Nobody looks at a hidden page: it joins no match, and lets its place in the queue go stale.
   if (document.hidden) return;
+  if (step === MEET) return run("meet");
   if ((await client.keepWaiting()) === DISPLACED) return run("giveup");
 }
 
