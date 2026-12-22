@@ -1,7 +1,7 @@
 // Chain giả để thử giao diện: cùng giao diện với Client, luật chép từ program/rules.
 // ?fake bật; thêm &hp=20 cho trận ngắn, &broke cho ví rỗng, &invite cho màn được mời.
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { KEEP, Phase } from "./protocol.js";
+import { INVITED_START_SECONDS, KEEP, Phase, QUEUED_START_SECONDS } from "./protocol.js";
 
 const Face = { BLANK: 0, SWORD: 1, MAGIC: 2, SHIELD: 3, HEAL: 4, POISON: 5, BOMB: 6 };
 const POWER = [0, 6, 4, 5, 8, 3, 0];
@@ -29,6 +29,7 @@ const anyone = () => Keypair.generate().publicKey;
 export class FakeClient {
   constructor(params) {
     this.broke = params.has("broke");
+    this.joinMs = Number(params.get("join") ?? JOIN_MS);
     this.maxHp = Number(params.get("hp") ?? MAX_HP);
     this.invited = params.has("invite");
     this.pockets = new Map();
@@ -105,7 +106,8 @@ export class FakeClient {
     this.delegated = vsBot;
     this.state = {
       phase: Phase.LOBBY, outcome: 0, turn: 0, turnCount: 0, firstPicker: 0, picksMade: 0,
-      pool: [0, 0, 0, 0, 0, 0], rolled: [0, 1, 2], steps: [], vsBot, settled: false, stake,
+      pool: [0, 0, 0, 0, 0, 0], rolled: [0, 1, 2], steps: [], vsBot, queued: false, matchId: Date.now(),
+      settled: false, stake,
       deadline: Math.floor(Date.now() / 1000) + TURN_SECONDS,
       players: [this.player(creator), this.player(joiner)],
     };
@@ -124,10 +126,34 @@ export class FakeClient {
     this.fresh(this.purse, PublicKey.default, stake, vsBot);
   }
 
+  /** Waits in the queue for a stranger. ?join=<ms> says how long until one comes. */
+  async find(stake) {
+    await this.create(stake, false);
+    this.state.queued = true;
+  }
+
+  now() {
+    return Date.now() / 1000;
+  }
+
+  async settleLast() {}
+
+  async keepWaiting() {
+    return "";
+  }
+
   async join() {
     await pause(TX_MS);
     this.lamports -= this.state.stake;
     this.state.players[1].wallet = this.purse;
+    this.seated();
+  }
+
+  /** Someone joined: the match is delegated and its creator has a while to start it. */
+  seated() {
+    const state = this.state;
+    const seconds = state.queued ? QUEUED_START_SECONDS : INVITED_START_SECONDS;
+    state.deadline = Math.floor(Date.now() / 1000) + seconds;
     this.delegated = true;
     this.changed = Date.now();
   }
@@ -149,10 +175,9 @@ export class FakeClient {
     }
     const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
-    if (!joined && this.seat === 0 && waited > JOIN_MS) {
+    if (!joined && this.seat === 0 && waited > this.joinMs) {
       state.players[1].wallet = anyone();
-      this.delegated = true;
-      this.changed = Date.now();
+      this.seated();
       return state;
     }
     const rival = 1 - Math.max(this.seat, 0);

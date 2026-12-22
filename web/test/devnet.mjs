@@ -1,6 +1,8 @@
 // Staked matches on devnet, through the same client the web build uses. Nothing
 // here asks for a payout: the crank has to.
-// Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|rescue-open|rescue-finish]
+// Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|held|rescue-open|rescue-finish]
+// The queue of a stake is shared by everyone on devnet. A scenario that uses it leaves it dead.
+import "./steady-fetch.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -8,7 +10,8 @@ import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from
 import { Client } from "../src/client.js";
 import * as program from "../src/protocol.js";
 import {
-  FEE_SHARE, HOUSE, KEEP, MATCH_COST, PROGRAM, Phase, TREASURY, decode, vaultAddress,
+  FEE_SHARE, HOUSE, KEEP, MATCH_COST, PROGRAM, Phase, QUEUE_FRESH_SECONDS, TREASURY, decode,
+  vaultAddress,
 } from "../src/protocol.js";
 
 /** The house keeps at least this much so it can match the next stake. */
@@ -17,19 +20,26 @@ const STAKE = 0.05 * LAMPORTS_PER_SOL;
 const POT = 2 * STAKE;
 /** On a win only. */
 const FEE = POT * FEE_SHARE;
+/** What a new player needs on top of its stake: the match cost, fees and its session. */
+const PLAYER_EXTRA = 0.03 * LAMPORTS_PER_SOL;
 /** What the second player needs for one stake, its fees and its session. */
 const RIVAL_FUNDS = 0.08 * LAMPORTS_PER_SOL;
+/** Inside the range the program takes, but not one of its tiers. */
+const OFF_TIER_STAKE = 0.07 * LAMPORTS_PER_SOL;
 /** A turn is a few moves and two VRF answers. */
 const WAIT_MS = 45_000;
 /** A silent player has a turn limit of 60 seconds. */
 const ABANDON_MS = 180_000;
+/** The creator has 60 seconds to start, then the joiner ends the match. Claim and payout follow. */
+const ABSENT_MS = 180_000;
+const ABSENT_POLL_MS = 2_000;
 const RESULT = [null, "seat A wins", "seat B wins", "draw"];
 /** The local test validator: only a test build of the program accepts it, and nobody runs it on devnet. */
 const SILENT_VALIDATOR = new PublicKey("mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev");
 /** The program's answers, from its Error enum. */
 const Refusal = Object.freeze({
   WRONG_PHASE: 0, NOT_YOURS: 2, BAD_STAKE: 3, UNKNOWN_VALIDATOR: 7,
-  BOT_STAKE: 10, SESSION_EXPIRED: 11, OVER_BUDGET: 12,
+  BOT_STAKE: 10, SESSION_EXPIRED: 11, OVER_BUDGET: 12, QUEUE_TAKEN: 13,
 });
 const WITHDRAW_FEES = 19;
 /** How long the rent and the unused deposit may take to reach the house. */
@@ -47,8 +57,13 @@ const walletOf = (keypair) => ({
     return transaction;
   },
 });
-const newClient = (keypair = funder) =>
-  new Client({ owner: walletOf(keypair), session: Keypair.generate() });
+/** Every player made here, to take the money back at the end. */
+const players = [];
+const newClient = (keypair = funder) => {
+  const player = new Client({ owner: walletOf(keypair), session: Keypair.generate() });
+  players.push({ player, keypair });
+  return player;
+};
 const client = newClient();
 const sol = (lamports) => (lamports / LAMPORTS_PER_SOL).toFixed(4);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -60,9 +75,27 @@ const transfer = (toPubkey, lamports) =>
 if ((await client.base.getBalance(HOUSE)) < HOUSE_FLOOR) await transfer(HOUSE, HOUSE_FLOOR);
 
 /** Tops the purse up to one stake and its match cost. */
-async function prepare(player) {
-  const missing = Math.max(0, STAKE + MATCH_COST - (await player.balance()));
+async function prepare(player, stake = STAKE) {
+  const missing = Math.max(0, stake + MATCH_COST - (await player.balance()));
   if (missing || !(await player.ready())) await player.fund(missing);
+}
+
+/** A new player with its own wallet, ready to stake. */
+async function stranger(stake = STAKE) {
+  const keypair = Keypair.generate();
+  await transfer(keypair.publicKey, stake + PLAYER_EXTRA);
+  const player = newClient(keypair);
+  await prepare(player, stake);
+  return player;
+}
+
+/** Stops a scenario that needs an empty queue while someone else waits in it. */
+async function assertQueueFree() {
+  const entry = await client.queueEntry(STAKE);
+  if (!entry?.state) return;
+
+  const left = Math.ceil(QUEUE_FRESH_SECONDS - entry.age);
+  throw new Error(`someone waits in the queue (${entry.match.toBase58()}). Try again in ${left} seconds`);
 }
 
 /** Slots 4 and 5 are blank on a new die. */
@@ -144,6 +177,18 @@ async function money(players) {
   return { house, treasury, purses };
 }
 
+/** Every purse got what the outcome says, the treasury its fee, and the vault is empty. */
+async function assertPaid(match, players, staked, outcome) {
+  const paid = await money(players);
+  const gains = paid.purses.map((lamports, seat) => lamports - staked.purses[seat]);
+  const expected = [null, [POT - FEE, 0], [0, POT - FEE], [STAKE, STAKE]][outcome];
+  const fee = outcome === 3 ? 0 : FEE;
+  console.log(`purses ${gains}, treasury +${paid.treasury - staked.treasury}, house ${paid.house - staked.house}`);
+  assert.deepEqual(gains, expected, "the purses");
+  assert.equal(paid.treasury - staked.treasury, fee, "the treasury");
+  assert.equal(await client.base.getBalance(vaultAddress(match)), 0, "the vault");
+}
+
 /** Closes a paid match, as leaving the result screen does, and checks where its rent went. */
 async function closeAndCheck(player, watcher) {
   const { match } = player;
@@ -209,15 +254,7 @@ const scenarios = {
     await play([creator, rival]);
     const { outcome } = await paidByItself(match, WAIT_MS);
     await pause(SETTLED_WAIT_MS);
-
-    const paid = await money([creator, rival]);
-    const gains = paid.purses.map((lamports, seat) => lamports - staked.purses[seat]);
-    const expected = [null, [POT - FEE, 0], [0, POT - FEE], [STAKE, STAKE]][outcome];
-    const fee = outcome === 3 ? 0 : FEE;
-    console.log(`purses ${gains}, treasury +${paid.treasury - staked.treasury}, house ${paid.house - staked.house}`);
-    assert.deepEqual(gains, expected, "the purses");
-    assert.equal(paid.treasury - staked.treasury, fee, "the treasury");
-    assert.equal(await client.base.getBalance(vaultAddress(match)), 0, "the vault");
+    await assertPaid(match, [creator, rival], staked, outcome);
 
     await closeAndCheck(creator, rival);
     console.log(`house over the whole match: ${(await client.base.getBalance(HOUSE)) - start} lamports`);
@@ -248,8 +285,19 @@ const scenarios = {
 
   /** What the deployed program must refuse. Everything is simulated, so nothing moves. */
   async refuse() {
+    await assertQueueFree();
     const { creator, rival } = await seated();
     await rival.onBase(program.join(rival.session.publicKey, rival.purse, creator.match));
+
+    // A stranger holds the queue. Two more have an open match that never went through it.
+    const holder = await stranger();
+    await holder.find(STAKE);
+    const lone = await stranger();
+    await lone.create(STAKE);
+    const offTier = await stranger(OFF_TIER_STAKE);
+    await offTier.create(OFF_TIER_STAKE);
+    const enqueue = (player, stake, queued) =>
+      program.enqueue(player.session.publicKey, player.match, stake, queued);
 
     const { session, purse, match } = creator;
     const id = Date.now();
@@ -280,6 +328,10 @@ const scenarios = {
       ["a stake past the budget", Refusal.OVER_BUDGET, [limit(now + 600, STAKE - 1), top, stake(STAKE)], both],
       ["a stake after the session ended", Refusal.SESSION_EXPIRED, [limit(now - 600, STAKE), top, stake(STAKE)], both],
       ["closing a match that is not paid", Refusal.WRONG_PHASE, [program.closeMatch(match)], [session]],
+      ["a queue another player holds", Refusal.QUEUE_TAKEN,
+        [enqueue(lone, STAKE, holder.match)], [lone.session]],
+      ["a queue at a stake that is not a tier", Refusal.BAD_STAKE,
+        [enqueue(offTier, OFF_TIER_STAKE, offTier.match)], [offTier.session]],
       ["fees to a stranger", Refusal.NOT_YOURS, [fees(session.publicKey, 1)], [session]],
       // The same transactions with nothing wrong in them, so a refusal above means what it says.
       ["a stake within the limits", undefined, [limit(now + 600, STAKE), top, stake(STAKE)], both],
@@ -292,10 +344,11 @@ const scenarios = {
       console.log(code === expected ? "ok   " : "WRONG", label, "->", code ?? "accepted");
     }
 
-    await creator.cancel();
-    creator.forget();
-    rival.forget();
-    if (wrong) process.exit(1);
+    // Leave the queue dead.
+    const players = [creator, holder, lone, offTier];
+    for (const player of players) await player.cancel();
+    for (const player of [...players, rival]) player.forget();
+    assert.equal(wrong, 0, "the program answered wrong");
   },
 
   /**
@@ -334,6 +387,130 @@ const scenarios = {
     if (!results.every((r) => r.settled && r.stakesBack && r.requestClosed && r.vaultEmpty)) process.exit(1);
   },
 
+  /** Two players tap PLAY at the same moment and end up in one match, which is played and paid. */
+  async strangers() {
+    await assertQueueFree();
+    const players = await Promise.all([stranger(), stranger()]);
+    await Promise.all(players.map((player) => player.find(STAKE)));
+
+    const [creator, rival] = players.sort((a, b) => a.seat - b.seat);
+    assert.deepEqual([creator.seat, rival.seat], [0, 1], "two different seats");
+    assert.ok(creator.match.equals(rival.match), "two matches");
+    assert.equal(creator.state.queued, true, "the match did not go through the queue");
+    const { match } = creator;
+    console.log("match", match.toBase58());
+
+    await creator.until(() => creator.delegated, "rival joined");
+    const staked = await money([creator, rival]);
+    await creator.start();
+    await play([creator, rival]);
+    const { outcome } = await paidByItself(match, WAIT_MS);
+    await pause(SETTLED_WAIT_MS);
+    await assertPaid(match, [creator, rival], staked, outcome);
+
+    await closeAndCheck(creator, rival);
+    creator.forget();
+    rival.forget();
+  },
+
+  /** Waiting in the queue, then cancelling, gives everything back and leaves the entry dead. */
+  async waiting() {
+    await assertQueueFree();
+    const player = await stranger();
+    const before = await money([player]);
+    await player.find(STAKE);
+    const { match } = player;
+    assert.equal(player.state.queued, true, "queued");
+    assert.equal(player.seat, 0, "the creator sits first");
+    assert.equal(player.delegated, false, "delegated with nobody in it");
+    assert.ok((await player.readQueue(STAKE)).match.equals(match), "the queue does not name the match");
+
+    const staked = await money([player]);
+    assert.equal(before.purses[0] - staked.purses[0], STAKE + MATCH_COST, "what the stake cost");
+    await player.cancel();
+    const paid = await money([player]);
+    console.log(`purse ${paid.purses[0] - staked.purses[0]}, treasury +${paid.treasury - staked.treasury}`);
+    assert.equal(paid.purses[0], before.purses[0], "stake and match cost back");
+    assert.equal(paid.treasury, staked.treasury, "the treasury");
+
+    // The entry still names the cancelled match until another player replaces it.
+    const next = await stranger();
+    await next.find(STAKE);
+    assert.ok(!next.match.equals(match), "joined a cancelled match");
+    assert.equal(next.delegated, false, "joined a cancelled match");
+    assert.ok((await next.readQueue(STAKE)).match.equals(next.match), "the dead entry stays");
+    await next.cancel();
+
+    for (const closing of [player, next]) {
+      await closing.refresh();
+      await closing.closeMatch();
+      closing.forget();
+    }
+  },
+
+  /** The creator waits, someone joins, and the creator is gone. The joiner ends it in a draw. */
+  async absent() {
+    await assertQueueFree();
+    const [creator, joiner] = await Promise.all([stranger(), stranger()]);
+    await creator.find(STAKE);
+    const { match } = creator;
+    // From here the creator does nothing: its tab is closed.
+    await joiner.find(STAKE);
+    assert.ok(joiner.match.equals(match), "the joiner went to another match");
+    assert.equal(joiner.seat, 1, "the joiner sits second");
+    const staked = await money([creator, joiner]);
+
+    const start = Date.now();
+    while (!joiner.state?.settled) {
+      assert.ok(Date.now() - start < ABSENT_MS, "nobody ended the match");
+      await joiner.refresh();
+      await joiner.nudge();
+      await pause(ABSENT_POLL_MS);
+    }
+    console.log(`ended after ${Math.round((Date.now() - start) / 1000)} s, ${RESULT[joiner.state.outcome]}`);
+
+    assert.equal(joiner.state.outcome, 3, "not a draw");
+    await assertPaid(match, [creator, joiner], staked, 3);
+    await closeAndCheck(joiner, creator);
+    creator.forget();
+    joiner.forget();
+  },
+
+  /** A joiner who does not delegate cannot hold the match: the creator's client does it. */
+  async held() {
+    await assertQueueFree();
+    const [creator, joiner] = await Promise.all([stranger(), stranger()]);
+    await creator.find(STAKE);
+    await joiner.open(creator.match);
+    await joiner.onBase(program.join(joiner.session.publicKey, joiner.purse, creator.match));
+
+    const start = Date.now();
+    while (!creator.delegated) {
+      assert.ok(Date.now() - start < WAIT_MS, "the match is still held back");
+      await creator.refresh();
+      await creator.nudge();
+      await pause(ABSENT_POLL_MS);
+    }
+    console.log(`handed over after ${Math.round((Date.now() - start) / 1000)} s`);
+
+    await creator.start();
+    const staked = await money([creator, joiner]);
+    // The joiner never moves. The creator plays on, so the joiner loses on the timer.
+    while (creator.state.phase !== Phase.FINISHED) {
+      assert.ok(Date.now() - start < ABANDON_MS, "the match never ended");
+      await creator.refresh();
+      const { phase, turn } = creator.state;
+      if (turn === 0 && move[phase]) await move[phase](creator, creator.state);
+      else await pause(ABSENT_POLL_MS);
+    }
+    const { outcome } = await paidByItself(creator.match, WAIT_MS);
+    assert.equal(outcome, 1, "the one who held the match did not lose");
+    await assertPaid(creator.match, [creator, joiner], staked, outcome);
+    await closeAndCheck(creator, joiner);
+    creator.forget();
+    joiner.forget();
+  },
+
   async abandon() {
     const { creator, rival } = await seated();
     const match = creator.match;
@@ -348,7 +525,42 @@ const scenarios = {
   },
 };
 
-await scenarios[process.argv[2] ?? "friend"]();
+/** What one signature costs. */
+const FEE_LAMPORTS = 5_000;
+
+async function drain(keypair) {
+  const lamports = (await client.base.getBalance(keypair.publicKey)) - FEE_LAMPORTS;
+  if (lamports <= 0) return 0;
+
+  const instruction = SystemProgram.transfer({ fromPubkey: keypair.publicKey, toPubkey: funder.publicKey, lamports });
+  await client.send(client.base, [instruction], walletOf(keypair));
+  return lamports;
+}
+
+/** Sends what the players still hold back to the funder. */
+async function sweep() {
+  let total = 0;
+  for (const { player, keypair } of players) {
+    try {
+      if ((await player.balance()) > 0) await player.cashOut();
+      total += await drain(player.session);
+      if (keypair !== funder) total += await drain(keypair);
+    } catch (failure) {
+      console.log("not swept:", keypair.publicKey.toBase58(), failure.message);
+    }
+  }
+  console.log(`${sol(total)} SOL back to the funder`);
+}
+
+const scenario = process.argv[2] ?? "friend";
+try {
+  await scenarios[scenario]();
+} catch (failure) {
+  console.error(failure);
+  process.exitCode = 1;
+}
+// The matches these leave open need their sessions later.
+if (!scenario.startsWith("rescue")) await sweep();
 // Open sockets would keep Node running.
 client.forget();
-process.exit(0);
+process.exit(process.exitCode ?? 0);

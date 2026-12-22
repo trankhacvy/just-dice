@@ -36,6 +36,7 @@ const REQUEST_RESCUE: u64 = 16;
 const RESCUE: u64 = 17;
 const CLOSE_MATCH: u64 = 18;
 const WITHDRAW_FEES: u64 = 19;
+const ENQUEUE: u64 = 20;
 
 /// How long after its end a match waits for its validator, and how long the
 /// delegation program then waits for the answer to a request.
@@ -69,13 +70,23 @@ const SIGNATURE_FEE: u64 = 5_000;
 const LOBBY_SECONDS: i64 = 15 * 60;
 const MATCH_SECONDS: i64 = 90 * 60;
 const TOO_LATE: &str = "Custom(9)";
+/// How long a delegated match waits for its creator to start it.
+const QUEUED_START_SECONDS: i64 = 60;
+const INVITED_START_SECONDS: i64 = 5 * 60;
+/// An entry this old may be replaced.
+const STALE_SECONDS: i64 = 120;
+/// What the house pays for a queue: the rent of 40 bytes, at 6,960 lamports a byte with 128 bytes of overhead.
+const QUEUE_LEN: usize = 40;
+const QUEUE_RENT: u64 = (128 + QUEUE_LEN as u64) * 6_960;
+/// The stakes that have a queue.
+const TIER_STAKE: u64 = 2 * STAKE;
+const NOT_A_TIER: u64 = 60_000_000;
+const ALL_ZERO: Address = Address::new_from_array([0; 32]);
 /// What a purse starts with.
 const DEPOSIT: u64 = LAMPORTS_PER_SOL / 2;
 
 /// Ephemeral slots in one second.
 const SLOTS_PER_SECOND: u64 = 20;
-/// Magic program `CancelTask`.
-
 const DEVNET_VALIDATOR: Address = address!("MAS1Dt9qreoRMQ14YQuhg8UTZMMzDdKhmkZMECCzk57");
 
 const STAKE: u64 = LAMPORTS_PER_SOL / 20;
@@ -88,7 +99,9 @@ const KEEP: u8 = 255;
 const PHASE: usize = 0;
 const OUTCOME: usize = 1;
 const TURN: usize = 2;
+const QUEUED: usize = 27;
 const SETTLED: usize = 28;
+const DEADLINE: usize = 46;
 const ENDS_AT: usize = 230;
 const POOL: usize = 6;
 
@@ -241,12 +254,13 @@ impl Duel {
     }
 
     fn create_full(&mut self, signer: usize, id: u64, vs_bot: u8, stake: u64) -> Sent {
-        let purse = self.seats[0].purse;
-        let game = Address::find_program_address(
-            &[b"match", purse.as_ref(), &id.to_le_bytes()],
-            &self.program,
-        )
-        .0;
+        self.create_raw(signer, 0, id, vs_bot, stake)
+    }
+
+    /// A match of seat `owner`, staked by the session of seat `signer`.
+    fn create_raw(&mut self, signer: usize, owner: usize, id: u64, vs_bot: u8, stake: u64) -> Sent {
+        let purse = self.seats[owner].purse;
+        let game = self.game_of(owner, id);
         let vault = Address::find_program_address(&[b"vault", game.as_ref()], &self.program).0;
         let data = [
             &id.to_le_bytes()[..],
@@ -263,6 +277,17 @@ impl Duel {
             AccountMeta::new_readonly(SYSTEM, false),
         ];
         self.session_send(signer, CREATE, &data, accounts)
+    }
+
+    fn game_of(&self, owner: usize, id: u64) -> Address {
+        let purse = self.seats[owner].purse;
+        Address::find_program_address(&[b"match", purse.as_ref(), &id.to_le_bytes()], &self.program).0
+    }
+
+    /// A second creator: seat 1 opens a match of its own.
+    fn rival(&mut self, id: u64, stake: u64) -> Address {
+        self.create_raw(1, 1, id, 0, stake).unwrap();
+        self.game_of(1, id)
     }
 
     fn join(&mut self) -> Sent {
@@ -582,9 +607,9 @@ impl Duel {
     /// hand a delegated match back to the program, so this is the paid match it can hold.
     fn cancel_by_hand(&mut self) {
         self.join().unwrap();
-        let signer = self.seats[1].session.pubkey();
+        let signer = self.seats[0].session.pubkey();
         let accounts = [vec![AccountMeta::new(signer, true)], self.payout_accounts()].concat();
-        self.session_send(1, CANCEL, &[], accounts).unwrap();
+        self.session_send(0, CANCEL, &[], accounts).unwrap();
     }
 
     /// Closed by a bystander: only the house can receive the rent.
@@ -774,6 +799,98 @@ impl Duel {
 
     fn exists(&self, address: &Address) -> bool {
         self.balance(address) > 0
+    }
+
+    fn queue_of(&self, stake: u64) -> Address {
+        Address::find_program_address(&[b"queue", &stake.to_le_bytes()], &self.program).0
+    }
+
+    /// The match a queue names and when it was queued. All zeros while it is empty.
+    fn entry(&self, stake: u64) -> (Address, u64) {
+        let data = match self.svm.get_account(&self.queue_of(stake)) {
+            Some(account) if account.data.len() == QUEUE_LEN => account.data,
+            _ => return (ALL_ZERO, 0),
+        };
+        let at = u64::from_le_bytes(data[32..].try_into().unwrap());
+
+        (Address::try_from(&data[..32]).unwrap(), at)
+    }
+
+    fn data_of(&self, game: &Address) -> Vec<u8> {
+        self.svm.get_account(game).unwrap().data
+    }
+
+    fn now(&self) -> u64 {
+        self.svm.get_sysvar::<Clock>().unix_timestamp as u64
+    }
+
+    fn field(&self, game: &Address, at: usize) -> u64 {
+        let data = self.svm.get_account(game).unwrap().data;
+        u64::from_le_bytes(data[at..at + 8].try_into().unwrap())
+    }
+
+    fn enqueue_raw(&mut self, signer: usize, game: Address, queue: Address, queued: Address) -> Sent {
+        let accounts = vec![
+            AccountMeta::new(self.seats[signer].session.pubkey(), true),
+            AccountMeta::new(game, false),
+            AccountMeta::new(queue, false),
+            AccountMeta::new_readonly(queued, false),
+            AccountMeta::new(self.house, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ];
+        self.session_send(signer, ENQUEUE, &[], accounts)
+    }
+
+    /// What a client sends: the queue of the stake, and the match it names now.
+    fn enqueue(&mut self, signer: usize, game: Address) -> Sent {
+        let (head, _) = self.entry(STAKE);
+        let queued = if head == ALL_ZERO { game } else { head };
+        self.enqueue_raw(signer, game, self.queue_of(STAKE), queued)
+    }
+
+    /// The match of seat 0 went through the queue, a rival joined and it is delegated.
+    fn queued_open() -> Self {
+        let mut duel = Self::new();
+        duel.enqueue(0, duel.game).unwrap();
+        duel.join().unwrap();
+        let validator = duel.svm.validator_identity();
+        duel.delegate(validator).unwrap();
+        duel
+    }
+
+    /// The match of seat 0 waits in the queue and seat 1 has one of its own.
+    fn queue_with_rival() -> (Self, Address) {
+        let mut duel = Self::new();
+        duel.enqueue(0, duel.game).unwrap();
+        let rival = duel.rival(7, STAKE);
+        (duel, rival)
+    }
+
+    /// Seat 0 cancels its match while nobody has joined.
+    fn cancel_alone(&mut self) {
+        let purse = self.seats[0].purse;
+        let accounts = vec![
+            AccountMeta::new(self.seats[0].session.pubkey(), true),
+            AccountMeta::new(self.game, false),
+            AccountMeta::new(self.vault, false),
+            AccountMeta::new(purse, false),
+            AccountMeta::new(purse, false),
+            AccountMeta::new_readonly(SYSTEM, false),
+        ];
+        self.session_send(0, CANCEL, &[], accounts).unwrap();
+    }
+
+    /// Ends the queued match with nobody having started it.
+    fn assert_draw_after(&mut self, seconds: i64) {
+        let before = self.balances();
+        self.wait(seconds);
+        self.timeout().unwrap();
+
+        self.close().unwrap();
+        self.settle().unwrap();
+
+        assert_eq!(self.data(Base)[OUTCOME], DRAW);
+        self.assert_paid_out(before);
     }
 
     fn timeout(&mut self) -> Sent {
@@ -1026,7 +1143,7 @@ fn a_late_oracle_answer_cannot_win_a_match_past_its_end() {
 #[test]
 fn a_match_cannot_start_after_its_deadline() {
     let mut duel = Duel::open();
-    duel.wait(LOBBY_SECONDS + 1);
+    duel.wait(INVITED_START_SECONDS + 1);
     let opener = duel.seats[0].session.insecure_clone();
 
     let error = duel.draw(&opener, START, &[]).unwrap_err();
@@ -1126,9 +1243,15 @@ fn cancelling_before_the_match_refunds_both_stakes() {
     let (a, b) = (duel.seats[0].purse, duel.seats[1].purse);
     let before = [duel.balance(&a), duel.balance(&b)];
 
-    let signer = duel.seats[1].session.pubkey();
+    // The joiner may not: it would throw waiting players out for the price of a fee.
+    let joiner = duel.seats[1].session.pubkey();
+    let accounts = [vec![AccountMeta::new(joiner, true)], duel.payout_accounts()].concat();
+    let error = duel.session_send(1, CANCEL, &[], accounts).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+
+    let signer = duel.seats[0].session.pubkey();
     let accounts = [vec![AccountMeta::new(signer, true)], duel.payout_accounts()].concat();
-    duel.session_send(1, CANCEL, &[], accounts).unwrap();
+    duel.session_send(0, CANCEL, &[], accounts).unwrap();
 
     assert_eq!(duel.balance(&a) - before[0], STAKE + MATCH_COST);
     assert_eq!(duel.balance(&b) - before[1], STAKE + MATCH_COST);
@@ -1690,4 +1813,297 @@ fn a_match_returned_unfinished_is_drawn_on_solana() {
     duel.settle().unwrap();
 
     assert_eq!(duel.balances(), [before[0] + STAKE, before[1] + STAKE]);
+}
+
+#[test]
+fn an_empty_queue_takes_the_match_and_costs_the_house_only_rent() {
+    let mut duel = Duel::new();
+    let house = duel.balance(&duel.house);
+    let now = duel.now();
+    assert_eq!(duel.entry(STAKE).0, ALL_ZERO);
+
+    duel.enqueue(0, duel.game).unwrap();
+
+    assert_eq!(duel.entry(STAKE), (duel.game, now));
+    assert_eq!(house - duel.balance(&duel.house), QUEUE_RENT);
+    assert_eq!(duel.balance(&duel.queue_of(STAKE)), QUEUE_RENT);
+    assert_eq!(duel.data(Base)[QUEUED], 1);
+    assert_eq!(duel.field(&duel.game, DEADLINE), now + LOBBY_SECONDS as u64);
+}
+
+#[test]
+fn enqueue_moves_no_player_money() {
+    let mut duel = Duel::new();
+    let rival = duel.rival(7, STAKE);
+    let purses = duel.balances();
+    let vault = duel.balance(&duel.vault);
+
+    duel.enqueue(0, duel.game).unwrap();
+    duel.enqueue(0, duel.game).unwrap();
+    duel.wait(STALE_SECONDS + 1);
+    duel.enqueue(1, rival).unwrap();
+
+    assert_eq!(duel.balances(), purses);
+    assert_eq!(duel.balance(&duel.vault), vault);
+}
+
+#[test]
+fn the_owner_refreshes_its_entry_and_its_deadline() {
+    let mut duel = Duel::new();
+    duel.enqueue(0, duel.game).unwrap();
+    let house = duel.balance(&duel.house);
+    duel.wait(100);
+
+    duel.enqueue(0, duel.game).unwrap();
+
+    assert_eq!(duel.entry(STAKE), (duel.game, 100));
+    assert_eq!(duel.field(&duel.game, DEADLINE), 100 + LOBBY_SECONDS as u64);
+    assert_eq!(duel.balance(&duel.house), house, "the queue exists already");
+}
+
+#[test]
+fn a_fresh_entry_of_another_player_is_kept() {
+    let (mut duel, rival) = Duel::queue_with_rival();
+
+    let error = duel.enqueue(1, rival).unwrap_err();
+    assert!(error.contains("Custom(13)"), "{error}");
+
+    // The last second it is still fresh.
+    duel.wait(STALE_SECONDS);
+    let error = duel.enqueue(1, rival).unwrap_err();
+    assert!(error.contains("Custom(13)"), "{error}");
+    assert_eq!(duel.entry(STAKE), (duel.game, 0));
+    assert_eq!(duel.data_of(&rival)[QUEUED], 0);
+}
+
+#[test]
+fn a_stale_entry_is_replaced() {
+    let (mut duel, rival) = Duel::queue_with_rival();
+    duel.wait(STALE_SECONDS + 1);
+
+    duel.enqueue(1, rival).unwrap();
+
+    assert_eq!(duel.entry(STAKE), (rival, STALE_SECONDS as u64 + 1));
+}
+
+#[test]
+fn a_joined_match_is_replaced() {
+    let (mut duel, rival) = Duel::queue_with_rival();
+    duel.join().unwrap();
+
+    duel.enqueue(1, rival).unwrap();
+
+    assert_eq!(duel.entry(STAKE).0, rival);
+}
+
+#[test]
+fn a_cancelled_match_is_replaced_even_when_closed() {
+    let (mut duel, rival) = Duel::queue_with_rival();
+    duel.cancel_alone();
+    assert!(duel.settled());
+    duel.enqueue(1, rival).unwrap();
+    assert_eq!(duel.entry(STAKE).0, rival);
+
+    let (mut duel, rival) = Duel::queue_with_rival();
+    duel.cancel_alone();
+    duel.close_match_to(duel.house).unwrap();
+    assert_eq!(duel.balance(&duel.game), 0);
+
+    duel.enqueue(1, rival).unwrap();
+
+    assert_eq!(duel.entry(STAKE).0, rival);
+}
+
+#[test]
+fn a_delegated_match_is_replaced() {
+    let (mut duel, rival) = Duel::queue_with_rival();
+    duel.join().unwrap();
+    let validator = duel.svm.validator_identity();
+    duel.delegate(validator).unwrap();
+
+    duel.enqueue(1, rival).unwrap();
+
+    assert_eq!(duel.entry(STAKE).0, rival);
+}
+
+#[test]
+fn the_queued_match_must_be_the_one_the_entry_names() {
+    let (mut duel, rival) = Duel::queue_with_rival();
+    let queue = duel.queue_of(STAKE);
+
+    // Fresh entry: naming the caller's own match does not get around it.
+    for wrong in [rival, Address::new_unique()] {
+        let error = duel.enqueue_raw(1, rival, queue, wrong).unwrap_err();
+        assert!(error.contains("InvalidSeeds"), "{error}");
+    }
+
+    // Empty queue: the match itself.
+    let mut duel = Duel::new();
+    let queue = duel.queue_of(STAKE);
+    let error = duel.enqueue_raw(0, duel.game, queue, Address::new_unique()).unwrap_err();
+    assert!(error.contains("InvalidSeeds"), "{error}");
+}
+
+#[test]
+fn only_the_session_of_the_creator_can_enqueue() {
+    let mut duel = Duel::new();
+
+    let error = duel.enqueue(1, duel.game).unwrap_err();
+
+    assert!(error.contains("Custom(2)"), "{error}");
+    assert_eq!(duel.entry(STAKE).0, ALL_ZERO);
+}
+
+#[test]
+fn a_match_cannot_use_the_queue_of_another_stake() {
+    let mut duel = Duel::new();
+    let other = duel.queue_of(TIER_STAKE);
+
+    let error = duel.enqueue_raw(0, duel.game, other, duel.game).unwrap_err();
+
+    assert!(error.contains("InvalidSeeds"), "{error}");
+    assert_eq!(duel.balance(&other), 0);
+}
+
+#[test]
+fn a_stake_that_is_not_a_tier_gets_no_queue() {
+    let mut duel = Duel::new();
+    duel.create_full(0, 2, 0, NOT_A_TIER).unwrap();
+    let odd = duel.game_of(0, 2);
+    let queue = duel.queue_of(NOT_A_TIER);
+    let house = duel.balance(&duel.house);
+
+    for queue in [queue, duel.queue_of(STAKE)] {
+        let error = duel.enqueue_raw(0, odd, queue, odd).unwrap_err();
+        assert!(error.contains("Custom(3)"), "{error}");
+    }
+
+    assert_eq!(duel.balance(&queue), 0);
+    assert_eq!(duel.balance(&duel.house), house);
+}
+
+#[test]
+fn only_a_waiting_match_can_be_queued() {
+    let mut duel = Duel::new();
+    duel.join().unwrap();
+    let error = duel.enqueue(0, duel.game).unwrap_err();
+    assert!(error.contains("Custom(0)"), "{error}");
+
+    let validator = duel.svm.validator_identity();
+    duel.delegate(validator).unwrap();
+    let error = duel.enqueue(0, duel.game).unwrap_err();
+    assert!(error.contains("InvalidAccountOwner"), "{error}");
+
+    let mut duel = Duel::new();
+    duel.cancel_alone();
+    let error = duel.enqueue(0, duel.game).unwrap_err();
+    assert!(error.contains("Custom(0)"), "{error}");
+    assert_eq!(duel.entry(STAKE).0, ALL_ZERO);
+}
+
+#[test]
+fn a_match_past_its_deadline_cannot_be_queued() {
+    let mut duel = Duel::new();
+    duel.wait(LOBBY_SECONDS + 1);
+
+    let error = duel.enqueue(0, duel.game).unwrap_err();
+
+    assert!(error.contains(TOO_LATE), "{error}");
+}
+
+#[test]
+fn lamports_sent_ahead_do_not_block_the_queue() {
+    let mut duel = Duel::new();
+    let queue = duel.queue_of(STAKE);
+    let ahead = 1_000_000;
+    duel.svm.airdrop(&queue, ahead).unwrap();
+    let house = duel.balance(&duel.house);
+
+    duel.enqueue(0, duel.game).unwrap();
+
+    assert_eq!(duel.entry(STAKE).0, duel.game);
+    assert_eq!(house - duel.balance(&duel.house), QUEUE_RENT - ahead);
+}
+
+#[test]
+fn a_joiner_cannot_hold_a_match_and_delegate_it_later() {
+    let mut duel = Duel::new();
+    duel.join().unwrap();
+    let validator = duel.svm.validator_identity();
+    let before = duel.balances();
+    duel.wait(61);
+
+    let error = duel.delegate(validator).unwrap_err();
+    assert!(error.contains("Custom(9)"), "{error}");
+
+    // Anyone may now refund it, so a match held back does not lock the stakes.
+    let bystander = Keypair::new();
+    duel.svm.airdrop(&bystander.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    let accounts = [vec![AccountMeta::new(bystander.pubkey(), true)], duel.payout_accounts()].concat();
+    duel.send(Base, &bystander, CANCEL, &[], accounts).unwrap();
+    assert_eq!(duel.balances(), before.map(|held| held + STAKE + MATCH_COST));
+}
+
+#[test]
+fn only_the_creator_starts_the_match() {
+    let mut duel = Duel::open();
+    let joiner = duel.seats[1].session.insecure_clone();
+
+    let error = duel.draw(&joiner, START, &[]).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+    assert_eq!(duel.data(Ephemeral)[PHASE], 0);
+
+    duel.start();
+
+    assert_eq!(duel.data(Ephemeral)[PHASE], DRAFT);
+}
+
+#[test]
+fn a_queued_match_starts_within_60_seconds_and_not_after() {
+    let mut duel = Duel::queued_open();
+    duel.wait(QUEUED_START_SECONDS);
+    duel.start();
+    assert_eq!(duel.data(Ephemeral)[PHASE], DRAFT);
+
+    let mut duel = Duel::queued_open();
+    duel.wait(QUEUED_START_SECONDS + 1);
+    let opener = duel.seats[0].session.insecure_clone();
+
+    let error = duel.draw(&opener, START, &[]).unwrap_err();
+
+    assert!(error.contains(TOO_LATE), "{error}");
+}
+
+#[test]
+fn an_invited_match_waits_longer_for_its_start() {
+    let mut duel = Duel::open();
+    duel.wait(QUEUED_START_SECONDS + 1);
+    duel.start();
+    assert_eq!(duel.data(Ephemeral)[PHASE], DRAFT);
+
+    let mut duel = Duel::open();
+    duel.wait(INVITED_START_SECONDS + 1);
+    let opener = duel.seats[0].session.insecure_clone();
+
+    let error = duel.draw(&opener, START, &[]).unwrap_err();
+
+    assert!(error.contains(TOO_LATE), "{error}");
+}
+
+#[test]
+fn a_queued_match_never_started_is_a_draw_with_both_stakes_back() {
+    let mut duel = Duel::queued_open();
+    duel.wait(QUEUED_START_SECONDS);
+    assert!(duel.timeout().unwrap_err().contains("Custom(4)"));
+
+    duel.assert_draw_after(1);
+}
+
+#[test]
+fn an_invited_match_never_started_is_a_draw_with_both_stakes_back() {
+    let mut duel = Duel::open();
+    duel.wait(INVITED_START_SECONDS);
+    assert!(duel.timeout().unwrap_err().contains("Custom(4)"));
+
+    duel.assert_draw_after(1);
 }

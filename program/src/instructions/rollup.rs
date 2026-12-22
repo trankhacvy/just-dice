@@ -8,7 +8,7 @@ use pinocchio::{error::ProgramError, AccountView, Address, ProgramResult};
 
 use super::delegate::delegate_as_house;
 use super::money::require_address;
-use super::{is_player, lobby_deadline, match_end, require_signer, Error};
+use super::{is_player, match_end, now, require_signer, start_deadline, Error};
 use crate::state::{load, store};
 
 const INTENT_BUNDLE_SIZE: usize = 512;
@@ -39,11 +39,15 @@ pub fn delegate(program_id: &Address, accounts: &[AccountView]) -> ProgramResult
     if game.phase != Phase::Lobby || !meta.has_both_players() || meta.ends_at != 0 {
         return Err(Error::WrongPhase.into());
     }
+    // Else a joiner could hold the match until its creator has left, and win on the timer.
+    if now()? > meta.deadline {
+        return Err(Error::TooLate.into());
+    }
     if !VALIDATORS.contains(validator.address()) {
         return Err(Error::UnknownValidator.into());
     }
 
-    meta.deadline = lobby_deadline()?;
+    meta.deadline = start_deadline(&meta)?;
     meta.ends_at = match_end()?;
     store(match_account, &game, &meta)?;
 

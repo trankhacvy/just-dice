@@ -11,6 +11,7 @@ use wheels::{
 pub const MATCH_SEED: &[u8] = b"match";
 pub const VAULT_SEED: &[u8] = b"vault";
 pub const HOUSE_SEED: &[u8] = b"house";
+pub const QUEUE_SEED: &[u8] = b"queue";
 const FACES: usize = 18;
 const NO_REROLL: u8 = u8::MAX;
 const _: () = assert!(FACES == DICE * SLOTS && MAX_STEPS == 5);
@@ -40,8 +41,8 @@ pub struct Match {
     /// (die, slot) pairs.
     pub steps: [u8; 10],
     pub step_count: u8,
-    /// Reserved: bot matches are offline practice now, so a new match always holds 0.
-    pub vs_bot: u8,
+    /// 1 when the match went through the queue. Was the reserved vs_bot, always 0 before.
+    pub queued: u8,
     pub settled: u8,
     pub bump: u8,
     pub match_id: u64,
@@ -57,7 +58,7 @@ pub struct Match {
 
 /// Everything about a match that the rules do not care about.
 pub struct Meta {
-    pub vs_bot: bool,
+    pub queued: bool,
     pub settled: bool,
     pub bump: u8,
     pub match_id: u64,
@@ -195,7 +196,7 @@ fn decode(account: &AccountView) -> Result<(Game, Meta), ProgramError> {
     };
 
     let meta = Meta {
-        vs_bot: view.vs_bot() != 0,
+        queued: view.queued() != 0,
         settled: view.settled() != 0,
         bump: view.bump(),
         match_id: view.match_id(),
@@ -230,7 +231,7 @@ pub fn store(account: &AccountView, game: &Game, meta: &Meta) -> Result<(), Prog
             }
         }),
         step_count: game.step_count,
-        vs_bot: meta.vs_bot as u8,
+        queued: meta.queued as u8,
         settled: meta.settled as u8,
         bump: meta.bump,
         match_id: meta.match_id,
