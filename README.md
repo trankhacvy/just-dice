@@ -1,7 +1,24 @@
 # Dice Duel
 
-1v1 dice duel on Solana devnet: draft faces, stake SOL, winner takes the pot.
-Moves run on a MagicBlock Ephemeral Rollup, dice come from MagicBlock VRF.
+1v1 dice duel on Solana devnet. Two players put in the same stake, draft faces onto their
+dice, then roll until one falls. The winner takes the pot, minus a 5% fee.
+
+Program on devnet: [`FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X`](https://explorer.solana.com/address/FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X?cluster=devnet)
+
+## How it uses MagicBlock
+
+| Part | What it does here | Code |
+|---|---|---|
+| Ephemeral Rollup | The match is delegated to it, so a move takes about 0.2 seconds and needs no wallet popup. The stakes never leave Solana. | `program/src/instructions/delegate.rs`, `rollup.rs` |
+| VRF | Deals the draft and rolls every die. | `play.rs` |
+| Crank | Ends the match when a player stops moving, and closes it when it is over. | `crank.rs`, `tick.rs` |
+| Magic Actions | Sends the result back to Solana and pays the winner. Nobody claims anything. | `tick.rs` |
+| Undelegation request | If the rollup stops answering, anyone can get both stakes back to the players. | `rescue.rs` |
+
+The design is in [docs/architecture.md](docs/architecture.md). `make check` runs the tests, and
+`make devnet` plays and checks real matches on devnet.
+
+## Run it
 
 | Folder | What |
 |---|---|
@@ -14,14 +31,10 @@ cd web && npm i && npm run build          # needs Godot 4.8 and its web export t
 python3 -m http.server 8765 -d ../build/web
 ```
 
-Open http://localhost:8765 and tap the balance: try the demo, or use a Wallet Standard wallet on devnet.
+Open http://localhost:8765 and press PRACTICE to play the bot with no wallet, or log in with a Wallet Standard wallet on devnet to stake.
 
 Coins sit in a per-player account of the program (the purse). The player approves once;
 a key in the browser then stakes from it without prompts. Only the owner can cash out.
-
-The demo is paid by `web/demo-bank.json`, a devnet keypair you create and fund. It is not
-committed, but the build embeds it, so anyone can read it. Without it the demo asks the
-devnet faucet.
 
 UI testing without the chain: add `?fake`, plus `&hp=20` (short match), `&invite` or `&broke`.
 Two players on one machine: open the invite link with `&player=2`.

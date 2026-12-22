@@ -17,17 +17,26 @@ const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111")
 export const Ix = Object.freeze({
   CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
   COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13, FUND: 14, WITHDRAW: 15,
-  REQUEST_RESCUE: 16, RESCUE: 17,
+  REQUEST_RESCUE: 16, RESCUE: 17, CLOSE_MATCH: 18, ENQUEUE: 20,
 });
 export const Phase = Object.freeze({
   LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
 });
 export const WAITING = [Phase.DEALING, Phase.ROLLING, Phase.RESOLVING];
 export const KEEP = 255;
+/** What each player also pays per match, in lamports. It covers the rollup session. */
+export const MATCH_COST = 1_500_000;
+/** The part of the pot a win pays to the treasury. */
+export const FEE_SHARE = 0.05;
 /** Seconds past the deadline before a match the oracle abandoned can be voided. */
 export const STALL_SECONDS = 300;
 /** Seconds past its end before a delegated match can be asked back from its validator. */
 export const RESCUE_MARGIN_SECONDS = 30 * 60;
+/** Seconds a creator has to start once the match is delegated. */
+export const QUEUED_START_SECONDS = 60;
+export const INVITED_START_SECONDS = 300;
+/** Seconds an entry in a stake's queue counts as someone waiting. */
+export const QUEUE_FRESH_SECONDS = 120;
 /** The delegation program's record of such a request. */
 export const REQUEST_LEN = 48;
 /** Where that record holds the slot from which the match can be taken. */
@@ -40,9 +49,13 @@ const SLOTS = 6;
 const POOL = 6;
 const PLAYER_AT = [58, 144];
 const ENDS_AT = 230;
-const MATCH_LEN = 238;
-/** A purse holds only the session key. */
-export const PURSE_LEN = 32;
+export const MATCH_LEN = 238;
+const QUEUE_TIME_AT = 32;
+export const QUEUE_LEN = 40;
+/** A purse holds the session key, when it expires (unix seconds) and what it may still stake. */
+const PURSE_EXPIRES_AT = 32;
+const PURSE_BUDGET = 40;
+export const PURSE_LEN = 48;
 
 export const find = (seeds, owner = PROGRAM) => PublicKey.findProgramAddressSync(seeds, owner)[0];
 
@@ -55,7 +68,10 @@ export function u64(value) {
 export const matchAddress = (creator, matchId) =>
   find([Buffer.from("match"), creator.toBuffer(), u64(matchId)]);
 export const vaultAddress = (match) => find([Buffer.from("vault"), match.toBuffer()]);
+/** Where players of one stake find each other. It names the match that waits. */
+export const queueAddress = (stake) => find([Buffer.from("queue"), u64(stake)]);
 export const HOUSE = find([Buffer.from("house")]);
+export const TREASURY = find([Buffer.from("treasury")]);
 /** An account the delegation program keeps about a match. */
 const delegationAddress = (seed, match) => find([Buffer.from(seed), match.toBuffer()], DELEGATION);
 export const requestAddress = (match) => delegationAddress("undelegation-request", match);
@@ -76,20 +92,44 @@ function build(ix, keys, ...data) {
   });
 }
 
-/** Lets `session` stake from the owner's purse, creating the purse if needed. */
-export const fund = (owner, session) =>
+/**
+ * Lets `session` stake from the owner's purse until `expiresAt`, up to `budget` lamports
+ * in total. Creates the purse if needed, and replaces any earlier session.
+ */
+export const fund = (owner, session, expiresAt, budget) =>
   build(Ix.FUND, [
     meta(owner, true, true), meta(purseAddress(owner), true), meta(SystemProgram.programId),
-  ], session.toBuffer());
+  ], session.toBuffer(), u64(expiresAt), u64(budget));
+
+/** What a purse's data says about its session. */
+export const sessionOf = (data) => {
+  const bytes = Buffer.from(data);
+  return {
+    key: new PublicKey(bytes.subarray(0, PURSE_EXPIRES_AT)),
+    expiresAt: Number(bytes.readBigUInt64LE(PURSE_EXPIRES_AT)),
+    budget: Number(bytes.readBigUInt64LE(PURSE_BUDGET)),
+  };
+};
 
 export const withdraw = (owner, lamports) =>
   build(Ix.WITHDRAW, [meta(owner, true, true), meta(purseAddress(owner), true)], u64(lamports));
 
-export const create = (session, purse, match, matchId, stake, vsBot) =>
+/** The last byte asks for a bot match, which the program refuses. */
+export const create = (session, purse, match, matchId, stake) =>
   build(Ix.CREATE, [
     meta(session, true, true), meta(purse, true), meta(match, true),
     meta(vaultAddress(match), true), meta(HOUSE, true), meta(SystemProgram.programId),
-  ], u64(matchId), u64(stake), [vsBot ? 1 : 0]);
+  ], u64(matchId), u64(stake), [0]);
+
+/**
+ * Puts a waiting match in the queue of its stake. `queuedMatch` is the match the queue
+ * names now, or `match` itself when it names none.
+ */
+export const enqueue = (session, match, stake, queuedMatch) =>
+  build(Ix.ENQUEUE, [
+    meta(session, true, true), meta(match, true), meta(queueAddress(stake), true),
+    meta(queuedMatch), meta(HOUSE, true), meta(SystemProgram.programId),
+  ]);
 
 export const join = (session, purse, match) =>
   build(Ix.JOIN, [
@@ -142,7 +182,6 @@ export const close = (session, match) =>
 
 const payees = (state) => {
   const a = state.players[0].wallet;
-  if (state.vsBot) return [a, HOUSE];
   const b = state.players[1].wallet;
   return [a, b.equals(PublicKey.default) ? a : b];
 };
@@ -151,9 +190,13 @@ export const settle = (match, state) => {
   const [a, b] = payees(state);
   return build(Ix.SETTLE, [
     meta(match, true), meta(vaultAddress(match), true), meta(a, true), meta(b, true),
-    meta(SystemProgram.programId),
+    meta(SystemProgram.programId), meta(HOUSE, true), meta(TREASURY, true),
   ]);
 };
+
+/** Closes a paid match and gives its rent back to the house. Nobody has to sign. */
+export const closeMatch = (match) =>
+  build(Ix.CLOSE_MATCH, [meta(match, true), meta(HOUSE, true)]);
 
 export const cancel = (wallet, match, state) => {
   const [a, b] = payees(state);
@@ -183,8 +226,19 @@ export const rescue = (match, state, reimbursement) => {
     ...rescueKeys(match),
     meta(delegationAddress("state-diff", match), true), meta(commitRecordAddress(match), true),
     meta(reimbursement, true), meta(vaultAddress(match), true), meta(a, true), meta(b, true),
+    meta(TREASURY, true),
   ]);
 };
+
+/** What a queue says: the match that waits, and when it last asked to (unix seconds). */
+export function decodeQueue(data) {
+  if (data.length !== QUEUE_LEN) throw new Error("not a queue account");
+  const bytes = Buffer.from(data);
+  return {
+    match: new PublicKey(bytes.subarray(0, QUEUE_TIME_AT)),
+    at: Number(bytes.readBigUInt64LE(QUEUE_TIME_AT)),
+  };
+}
 
 function decodePlayer(data, at) {
   const faces = [];
@@ -216,8 +270,12 @@ export function decode(data) {
     pool: [...data.subarray(6, 6 + POOL)],
     rolled: [...data.subarray(12, 12 + DICE)],
     steps,
-    vsBot: data[27] !== 0,
+    // Practice is the only bot match, and it never reaches a chain.
+    vsBot: false,
+    queued: data[27] !== 0,
     settled: data[28] !== 0,
+    // The client sets the id to the time it created the match, in milliseconds.
+    matchId: Number(data.readBigUInt64LE(30)),
     stake: Number(data.readBigUInt64LE(38)),
     deadline: Number(data.readBigUInt64LE(46)),
     endsAt: Number(data.readBigUInt64LE(ENDS_AT)),

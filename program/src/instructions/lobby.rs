@@ -7,10 +7,11 @@ use pinocchio::{
 };
 
 use super::money::{
-    find_vault, house_deposit, pay_out, require_address, second_wallet, MAX_STAKE, MIN_STAKE,
+    find_vault, house_deposit, refund, require_address, second_wallet, MATCH_COST, MAX_STAKE,
+    MIN_STAKE,
 };
-use super::purse::{debit, require_session};
-use super::{create_owned, is_player, lobby_deadline, now, require_signer, Error};
+use super::purse::{require_session, stake as stake_from};
+use super::{create_owned, handover_deadline, lobby_deadline, now, require_signer, Error};
 use crate::state::{load, store, Meta, MATCH_LEN, MATCH_SEED};
 
 /// Data: match_id u64, stake u64, vs_bot u8.
@@ -32,6 +33,11 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     let &[vs_bot] = rest else {
         return Err(ProgramError::InvalidInstructionData);
     };
+
+    // Bot matches are free practice and run offline. A stake against the bot would let a script drain the house.
+    if vs_bot != 0 {
+        return Err(Error::BotStake.into());
+    }
 
     let stake = u64::from_le_bytes(*stake);
     if !(MIN_STAKE..=MAX_STAKE).contains(&stake) {
@@ -64,12 +70,8 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         &[Signer::from(&seeds)],
     )?;
 
-    if vs_bot != 0 {
-        house_deposit(program_id, house, vault, stake)?;
-    }
-
     let meta = Meta {
-        vs_bot: vs_bot != 0,
+        queued: false,
         settled: false,
         bump,
         match_id: u64::from_le_bytes(*match_id),
@@ -82,7 +84,7 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
     };
     store(match_account, &Game::default(), &meta)?;
 
-    debit(purse, vault, stake)
+    stake_from(purse, vault, stake, MATCH_COST)
 }
 
 pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
@@ -99,14 +101,15 @@ pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
 
     meta.wallets[Seat::B as usize] = *purse.address();
     meta.sessions[Seat::B as usize] = *session.address();
-    meta.deadline = lobby_deadline()?;
+    meta.deadline = handover_deadline()?;
     store(match_account, &game, &meta)?;
 
-    debit(purse, vault, meta.stake)
+    stake_from(purse, vault, meta.stake, MATCH_COST)
 }
 
-/// Refunds a match still in the lobby on Solana. Either player may cancel, and
-/// anyone may once the deadline passes, so idle matches cannot lock money.
+/// Refunds a match still in the lobby on Solana. The creator may cancel, and anyone
+/// may once the deadline passes, so idle matches cannot lock money. A joiner may not
+/// before that: joining and cancelling at once would throw waiting players out for free.
 pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [signer, match_account, vault, wallet_a, wallet_b, _system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -117,7 +120,7 @@ pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     if game.phase != Phase::Lobby {
         return Err(Error::WrongPhase.into());
     }
-    if !is_player(&meta, signer.address()) && now()? <= meta.deadline {
+    if !meta.controls(Seat::A, signer.address()) && now()? <= meta.deadline {
         return Err(Error::NotYourMove.into());
     }
 
@@ -128,13 +131,13 @@ pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
         Outcome::WinA
     };
     require_address(wallet_a, meta.creator())?;
-    require_address(wallet_b, &second_wallet(program_id, &meta))?;
+    require_address(wallet_b, &second_wallet(&meta))?;
 
     game.finish(outcome);
     meta.settled = true;
     store(match_account, &game, &meta)?;
 
-    pay_out(
+    refund(
         program_id,
         match_account,
         vault,

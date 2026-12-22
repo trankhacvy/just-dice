@@ -1,17 +1,21 @@
 mod crank;
+mod fees;
 mod delegate;
 mod lobby;
 mod money;
 mod play;
 mod purse;
+mod queue;
 mod rescue;
 mod rollup;
 mod tick;
 
 pub use lobby::{cancel, create, join};
-pub use money::settle;
+pub use fees::withdraw_fees;
+pub use money::{close_match, settle};
 pub use play::{callback_randomness, claim_timeout, commit, pick, retry, roll, start};
 pub use purse::{fund, withdraw};
+pub use queue::enqueue;
 pub use rescue::{request_rescue, rescue};
 pub use rollup::{callback_undelegate, close, delegate};
 pub use tick::tick;
@@ -31,6 +35,14 @@ use crate::state::{Meta, MATCH_SEED};
 const TURN_SECONDS: u64 = 60;
 /// How long an open match waits for an opponent and a start.
 const LOBBY_SECONDS: u64 = 15 * 60;
+/// How long a joined match may wait to be delegated. `join` and `delegate` come in one
+/// transaction, so only someone holding the match back needs longer.
+const HANDOVER_SECONDS: u64 = 60;
+/// How long a delegated match waits for its creator to start it. A stranger from the queue
+/// has no reason to wait long.
+const QUEUED_START_SECONDS: u64 = 60;
+/// An invited friend may need to open the game first.
+const INVITED_START_SECONDS: u64 = 5 * 60;
 /// How long past the deadline an unanswered oracle request voids the match.
 const STALL_SECONDS: u64 = 5 * 60;
 /// How long a match may run after delegation. No honest one comes close.
@@ -47,6 +59,10 @@ pub enum Error {
     UnknownValidator = 7,
     UnknownOracle = 8,
     TooLate = 9,
+    BotStake = 10,
+    SessionExpired = 11,
+    OverBudget = 12,
+    QueueTaken = 13,
 }
 
 impl From<Error> for ProgramError {
@@ -96,10 +112,6 @@ fn waits_on_oracle(game: &Game) -> bool {
     )
 }
 
-fn is_bot_turn(game: &Game, meta: &Meta) -> bool {
-    meta.vs_bot && game.turn == Seat::B
-}
-
 /// Whether a match ran past its end. Only a delegated one has an end.
 fn is_over_time(meta: &Meta, now: u64) -> bool {
     meta.ends_at != 0 && now > meta.ends_at
@@ -123,9 +135,8 @@ fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
         return Some(Outcome::Draw);
     }
 
-    // While waiting on the oracle nobody is at fault, so the limit is longer. It
-    // is as long for a stuck bot, which only happens without a crank.
-    let grace = if waits_on_oracle(game) || is_bot_turn(game, meta) {
+    // While waiting on the oracle nobody is at fault, so the limit is longer.
+    let grace = if waits_on_oracle(game) {
         STALL_SECONDS
     } else {
         0
@@ -138,14 +149,12 @@ fn expiry(game: &Game, meta: &Meta, now: u64) -> Option<Outcome> {
     if waits_on_oracle(game) || game.phase == Phase::Lobby {
         return Some(Outcome::Draw);
     }
-    // Anyone can move a stuck bot with `tick`, so leaving it stuck loses too.
-    let at_fault = if meta.vs_bot { Seat::A } else { game.turn };
-    Some(Outcome::win(at_fault.other()))
+    Some(Outcome::win(game.turn.other()))
 }
 
 /// A seated human, by wallet or session key.
 fn is_player(meta: &Meta, key: &Address) -> bool {
-    meta.controls(Seat::A, key) || (!meta.vs_bot && meta.controls(Seat::B, key))
+    meta.controls(Seat::A, key) || meta.controls(Seat::B, key)
 }
 
 /// Turns a funded PDA into an account of this program, even if someone sent it
@@ -186,6 +195,20 @@ fn next_deadline() -> Result<u64, ProgramError> {
 
 fn lobby_deadline() -> Result<u64, ProgramError> {
     Ok(now()?.saturating_add(LOBBY_SECONDS))
+}
+
+fn handover_deadline() -> Result<u64, ProgramError> {
+    Ok(now()?.saturating_add(HANDOVER_SECONDS))
+}
+
+/// The deadline of a delegated match that has not started yet.
+fn start_deadline(meta: &Meta) -> Result<u64, ProgramError> {
+    let seconds = if meta.queued {
+        QUEUED_START_SECONDS
+    } else {
+        INVITED_START_SECONDS
+    };
+    Ok(now()?.saturating_add(seconds))
 }
 
 fn match_end() -> Result<u64, ProgramError> {

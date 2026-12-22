@@ -30,7 +30,7 @@ Test in the browser, never only with unit tests, whenever a change touches what 
 
 - Program id on `v2` and its branches: `FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X` (`keys/program-v2.json`). Devnet only.
 - `main` is the hackathon build on `Eb3MpnD9YHYXzSLJi3rSkqBzCidV6M6DvZUGc4ZZiTFY` (`keys/program.json`). Never deploy `v2` code to it.
-- Never commit `program/keys/` or `web/demo-bank.json`.
+- Never commit `program/keys/`.
 - A change that moves lamports gets a test for the wrong signer and the wrong account, and an independent review.
 - Deploying the program needs the owner's go, and Agave CLI 4.x (`solana --version`).
 

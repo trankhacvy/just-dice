@@ -12,7 +12,7 @@ use pinocchio::{
     AccountView, Address, ProgramResult,
 };
 
-use super::money::{pay_out, require_address, require_house, second_wallet};
+use super::money::{pay_played, refund, require_address, require_house, second_wallet};
 use super::{now, Error, MatchSigner};
 use crate::state::{load_delegated, store, HOUSE_SEED, MATCH_LEN};
 
@@ -83,10 +83,10 @@ pub fn request_rescue(program_id: &Address, accounts: &[AccountView]) -> Program
 /// the account, so the data is read before it and written after it, all here.
 ///
 /// Accounts: those of `request_rescue`, then commit state, commit record, commit
-/// reimbursement, vault, wallet a, wallet b. The reimbursement is the identity in
+/// reimbursement, vault, wallet a, wallet b, treasury. The reimbursement is the identity in
 /// the commit record if there is one, and any writable account if not.
 pub fn rescue(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
-    let [match_account, this_program, house, request, record, metadata, _system_program, _delegation_program, commit_state, commit_record, reimbursement, vault, wallet_a, wallet_b] =
+    let [match_account, this_program, house, request, record, metadata, _system_program, _delegation_program, commit_state, commit_record, reimbursement, vault, wallet_a, wallet_b, treasury] =
         accounts
     else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -96,7 +96,7 @@ pub fn rescue(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
 
     let (mut game, mut meta) = load_delegated(match_account)?;
     require_address(wallet_a, meta.creator())?;
-    require_address(wallet_b, &second_wallet(program_id, &meta))?;
+    require_address(wallet_b, &second_wallet(&meta))?;
 
     let signer = MatchSigner::of(&meta);
     let match_seeds = signer.seeds();
@@ -131,19 +131,27 @@ pub fn rescue(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
         &[Signer::from(&match_seeds)],
     )?;
 
-    if game.phase != Phase::Finished {
+    // A match the validator had already finished was played, so it pays as played. Any
+    // other is voided and refunded, match costs included.
+    let played = game.phase == Phase::Finished;
+    if !played {
         game.finish(Outcome::Draw);
     }
     meta.settled = true;
     match_account.resize(MATCH_LEN)?;
     store(match_account, &game, &meta)?;
 
-    pay_out(
+    if !played {
+        return refund(program_id, match_account, vault, wallet_a, wallet_b, game.outcome);
+    }
+    pay_played(
         program_id,
         match_account,
         vault,
-        wallet_a,
-        wallet_b,
+        [wallet_a, wallet_b],
+        house,
+        treasury,
         game.outcome,
+        meta.stake,
     )
 }

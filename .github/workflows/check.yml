@@ -11,7 +11,8 @@ concurrency:
 env:
   GODOT_VERSION: "4.8-stable"
   GODOT_DIR: 4.8.stable
-  SOLANA_VERSION: v4.3.0
+  # The version whose cargo-build-sbf the deployed program was built with.
+  SOLANA_VERSION: v3.1.10
 
 jobs:
   check:

@@ -1,18 +1,18 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
+import "./engine.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Client } from "./client.js";
+import { Client, DISPLACED, LANDING_MS } from "./client.js";
 import { FakeClient } from "./fake.js";
-import { Phase, STALL_SECONDS, WAITING } from "./protocol.js";
+import {
+  FEE_SHARE, INVITED_START_SECONDS, MATCH_COST, Phase, QUEUED_START_SECONDS, STALL_SECONDS, WAITING,
+} from "./protocol.js";
 import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 
 const BALANCE_MS = 4000;
+/** A creator who waited longer than this starts by hand. */
+const ASK_START_SECONDS = 60;
 /** Offer to collect by hand once the crank is this late. */
 const PAYOUT_LATE_MS = 8000;
-/** What a demo player gets each time. */
-const DEMO_LAMPORTS = 0.2 * LAMPORTS_PER_SOL;
-/** A demo purse this full gets no more. */
-const DEMO_ENOUGH = 0.4 * LAMPORTS_PER_SOL;
-const FAUCET_URL = "https://faucet.solana.com";
 /** How long a reload waits for the remembered extension to register. */
 const WALLET_WAIT_MS = 1500;
 
@@ -42,17 +42,15 @@ const burner = {
     return transaction;
   },
 };
-const client = fake
+const chain = fake
   ? new FakeClient(params)
   : new Client({ owner: burner, session: savedKeypair("session") });
+// Practice is a match against the bot that never touches a chain, so it needs no wallet and no SOL.
+const practice = new FakeClient(params);
+/** What the match actions talk to: the chain, or the practice match while one is on. */
+let client = chain;
 
-// Ví tiền cho người chơi thử. Build nhúng khoá này; thiếu thì xin faucet devnet.
-const bank =
-  typeof DEMO_BANK_KEY !== "undefined" && DEMO_BANK_KEY
-    ? Keypair.fromSecretKey(Uint8Array.from(DEMO_BANK_KEY))
-    : null;
-
-/** "" là chưa đăng nhập, "demo" hoặc "wallet". */
+/** "" là chưa đăng nhập, hoặc "wallet". */
 let mode = "";
 let walletName = "";
 let ready = false;
@@ -68,43 +66,22 @@ let unpaid = { id: "", since: 0 };
 
 async function refreshBalance() {
   if (!mode) return;
-  const owner = client.owner;
-  const next = await Promise.all([client.balance(), client.pocket(), client.ready()]);
+  const owner = chain.owner;
+  const next = await Promise.all([chain.balance(), chain.pocket(), chain.ready()]);
   // Đổi ví giữa lúc đọc thì bỏ kết quả cũ.
-  if (owner === client.owner) [balance, pocket, ready] = next;
+  if (owner === chain.owner) [balance, pocket, ready] = next;
 }
 
 /** Each owner has its own purse and stakes, so the open match follows the owner. */
 async function useAccount(next, owner) {
   mode = next;
   localStorage.setItem(storageKey("account"), next);
-  client.useOwner(owner);
-  client.forget();
+  chain.useOwner(owner);
+  chain.forget();
   balance = pocket = 0;
   ready = false;
   await resume();
   await refreshBalance();
-}
-
-async function grant() {
-  const full = balance >= DEMO_ENOUGH;
-  if (full && ready) throw new Error("You have plenty for now");
-
-  // Đủ xu mà hết phí mạng thì chỉ nạp phí.
-  if (bank || fake) await client.fund(full ? 0 : DEMO_LAMPORTS, bank ?? true);
-  else {
-    await client.airdrop(DEMO_LAMPORTS * 2).catch(() => {
-      throw new Error("The demo is out of coins. Try again later");
-    });
-    await client.fund(DEMO_LAMPORTS);
-  }
-  await refreshBalance();
-}
-
-async function playDemo() {
-  const owner = fake ? { publicKey: Keypair.generate().publicKey } : burner;
-  await useAccount("demo", owner);
-  if (!ready || balance === 0) await grant();
 }
 
 // Chain giả đóng vai Phantom, không cần cài gì.
@@ -125,7 +102,7 @@ async function logOut() {
   await link?.close().catch((failure) => console.warn(failure));
   link = null;
   mode = "";
-  client.forget();
+  chain.forget();
   balance = pocket = 0;
   ready = false;
 }
@@ -136,29 +113,76 @@ function switchAccount(owner) {
   run(owner ? "account" : "logout", owner);
 }
 
-const matchKey = () => storageKey(`match-${client.purse.toBase58()}`);
+const matchKey = () => storageKey(`match-${chain.purse.toBase58()}`);
 
 function remember() {
-  if (client.match) localStorage.setItem(matchKey(), client.match.toBase58());
+  if (chain.match) localStorage.setItem(matchKey(), chain.match.toBase58());
+}
+
+// Saved before the stake leaves, so that a reload in between does not lose the match.
+chain.onPlaced = (match) => {
+  if (!match) return localStorage.removeItem(matchKey());
+
+  remember();
+  localStorage.setItem(storageKey("placed"), String(Date.now()));
+};
+
+/** The invite is used up. Left in the address, a reload would open it again. */
+function dropInvite() {
+  invite = "";
+  const url = new URL(location.href);
+  url.searchParams.delete("match");
+  history.replaceState(null, "", url);
+}
+
+/** Opens a match again if it is still ours to play, or ours to join. */
+async function reopen(address) {
+  await chain.open(address);
+  // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
+  const full = chain.state && !chain.state.players[1].wallet.equals(PublicKey.default);
+  if (!chain.state || chain.state.settled || (chain.seat < 0 && full)) chain.forget();
 }
 
 async function resume() {
+  // Our own match comes before an invite: money is on it.
   const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
-  const address = invite || saved;
-  if (!address) return;
+  if (saved) {
+    await chain.open(saved).catch((failure) => {
+      // The rollup did not answer. A match of ours stays open and is read again.
+      if (chain.seat < 0) throw failure;
+    });
+    if (chain.seat >= 0 && !chain.state?.settled) return;
 
-  await client.open(address);
-  if (!client.state) return client.forget();
-
-  // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
-  const full = !client.state.vsBot && !client.state.players[1].wallet.equals(PublicKey.default);
-  if (client.state.settled || (client.seat < 0 && full)) client.forget();
+    // The stake of a reload just now may still land: keep watching for it.
+    const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
+    if (chain.seat < 0 && Math.abs(Date.now() - placedAt) < LANDING_MS) {
+      chain.placedAt = placedAt;
+      return;
+    }
+    chain.forget();
+  }
+  if (invite) await reopen(invite);
 }
 
-function leave() {
+async function leave() {
+  if (client === practice) {
+    practice.forget();
+    client = chain;
+    return;
+  }
+  await chain.settleLast();
   localStorage.removeItem(matchKey());
-  invite = "";
-  client.forget();
+  dropInvite();
+  await chain.closeMatch().catch((failure) => console.warn(failure));
+  chain.forget();
+}
+
+/** A free match against the bot. Nothing is staked and nothing leaves the browser. */
+async function startPractice() {
+  await chain.settleLast();
+  practice.forget();
+  client = practice;
+  await practice.create(0, true);
 }
 
 /** Money moved, so read it again before the next frame shows. */
@@ -170,15 +194,15 @@ const paying = (step) => async (...args) => {
 const lamports = (sol) => Math.round(sol * LAMPORTS_PER_SOL);
 
 const actions = {
-  demo: { label: "Setting up", run: playDemo },
-  more: { label: "Setting up", run: grant },
   signin: { label: "Check Phantom", run: (name) => signIn(name) },
   account: { label: "Switching account", run: (owner) => useAccount("wallet", owner) },
   logout: { label: "Logging out", run: logOut },
-  add: { label: "Check Phantom", run: paying((sol) => client.fund(lamports(sol))) },
-  cashout: { label: "Check Phantom", run: paying(() => client.cashOut()) },
-  bot: { label: "Staking", run: paying((sol) => client.create(lamports(sol), true).then(remember)) },
-  challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).then(remember)) },
+  add: { label: "Check Phantom", run: paying((sol) => chain.fund(lamports(sol))) },
+  cashout: { label: "Check Phantom", run: paying(() => chain.cashOut()) },
+  practice: { label: "Starting", run: startPractice },
+  find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).finally(remember)) },
+  giveup: { label: "Refunding", run: paying(() => client.giveUp()) },
+  challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).finally(remember)) },
   join: { label: "Joining", run: paying(() => client.join().then(remember)) },
   cancel: { label: "Refunding", run: paying(() => client.cancel()) },
   start: { label: "Shuffling the draft", run: () => client.start() },
@@ -218,7 +242,7 @@ function matchSnapshot() {
   if (!state) return null;
 
   const seat = client.seat;
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(client.now());
   const late = now - state.deadline;
   // Past the end of the whole match anyone may claim, and it is a draw.
   const overTime = state.endsAt > 0 && now > state.endsAt;
@@ -226,6 +250,9 @@ function matchSnapshot() {
   const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
   const id = client.match.toBase58();
+  // Whoever waited this long may have looked away. Starting without them would cost their stake.
+  const waited = state.deadline - (state.queued ? QUEUED_START_SECONDS : INVITED_START_SECONDS) - state.matchId / 1000;
+  const unstarted = joined && client.delegated && state.phase === Phase.LOBBY && !state.vsBot;
   // Lượt của bot không bao giờ hết hạn: không có gì để đòi.
   const botTurn = state.vsBot && state.turn === 1 && !WAITING.includes(state.phase);
 
@@ -235,8 +262,11 @@ function matchSnapshot() {
     seat,
     joined,
     delegated: client.delegated,
+    askStart: unstarted && seat === 0 && waited > ASK_START_SECONDS,
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
+    // The match id is when the creator began to wait.
+    queuedSeconds: state.queued && !joined ? Math.max(0, Math.floor(client.now() - state.matchId / 1000)) : 0,
     canClaim: state.phase !== Phase.FINISHED && (overTime || (!botTurn && late > grace)),
     payoutLate: payoutLate(id, state),
     players: state.players.map((player) => ({ ...player, wallet: player.wallet.toBase58() })),
@@ -246,7 +276,7 @@ function matchSnapshot() {
 function snapshot() {
   return JSON.stringify({
     wallet: {
-      address: mode ? client.owner.publicKey.toBase58() : "",
+      address: mode ? chain.owner.publicKey.toBase58() : "",
       sol: balance / LAMPORTS_PER_SOL,
     },
     account: { mode, ready, name: walletName, pocket: pocket / LAMPORTS_PER_SOL },
@@ -254,6 +284,8 @@ function snapshot() {
     busy,
     error,
     vrfMs: client.vrfMs,
+    matchCost: MATCH_COST / LAMPORTS_PER_SOL,
+    feeShare: FEE_SHARE,
     payout: client.payout,
     invite: client.match && !client.state?.vsBot
       ? `${location.origin}${location.pathname}?match=${client.match.toBase58()}`
@@ -268,6 +300,9 @@ async function follow() {
 
   await client.nudge();
   await client.findPayout();
+  // A hidden page cannot start a match, so it lets its place go stale until it is seen again.
+  if (document.hidden) return;
+  if ((await client.keepWaiting()) === DISPLACED) run("giveup");
 }
 
 async function watch() {
@@ -285,8 +320,6 @@ async function watchBalance() {
 async function restore() {
   const saved = localStorage.getItem(storageKey("account"));
   const name = localStorage.getItem(storageKey("wallet"));
-  if (saved === "demo" && !fake) return useAccount("demo", burner);
-
   if (saved === "wallet" && name && !fake && (await waitForWallet(name, WALLET_WAIT_MS))) {
     // Ví đã rút quyền thì coi như chưa đăng nhập.
     await signIn(name, { silent: true }).catch((failure) => console.warn(failure));
