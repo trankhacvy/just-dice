@@ -1,7 +1,24 @@
 # Dice Duel
 
-1v1 dice duel on Solana devnet: draft faces, stake SOL, winner takes the pot.
-Moves run on a MagicBlock Ephemeral Rollup, dice come from MagicBlock VRF.
+1v1 dice duel on Solana devnet. Two players put in the same stake, draft faces onto their
+dice, then roll until one falls. The winner takes the pot, minus a 5% fee.
+
+Program on devnet: [`FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X`](https://explorer.solana.com/address/FNKU8FfiP7JBt415kLbniAbHHVtQrE5pxsVBBJRFkd8X?cluster=devnet)
+
+## How it uses MagicBlock
+
+| Part | What it does here | Code |
+|---|---|---|
+| Ephemeral Rollup | The match is delegated to it, so a move takes about 0.2 seconds and needs no wallet popup. The stakes never leave Solana. | `program/src/instructions/delegate.rs`, `rollup.rs` |
+| VRF | Deals the draft and rolls every die. | `play.rs` |
+| Crank | Ends the match when a player stops moving, and closes it when it is over. | `crank.rs`, `tick.rs` |
+| Magic Actions | Sends the result back to Solana and pays the winner. Nobody claims anything. | `tick.rs` |
+| Undelegation request | If the rollup stops answering, anyone can get both stakes back to the players. | `rescue.rs` |
+
+The design is in [docs/architecture.md](docs/architecture.md). `make check` runs the tests, and
+`make devnet` plays and checks real matches on devnet.
+
+## Run it
 
 | Folder | What |
 |---|---|

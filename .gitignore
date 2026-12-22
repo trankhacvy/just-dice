@@ -7,3 +7,4 @@ program/tests-svm/fixtures/
 .claude/worktrees/
 .claude/settings.local.json
 .DS_Store
+web/demo-bank.json
