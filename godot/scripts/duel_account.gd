@@ -9,6 +9,13 @@ const GREEN := "res://assets/ui/shop/button-green.png"
 const BLUE := "res://assets/ui/shop/button-blue.png"
 const PHANTOM_URL := "https://phantom.com/download"
 
+## Title and reason, by why this device may not stake (Lapse in web/src/client.js).
+const WHY := {
+	"device": ["Welcome back", "This device needs your approval once"],
+	"expired": ["Approve again", "The last approval ran out"],
+	"spent": ["Approve again", "This device staked all it was allowed to"],
+}
+
 static var view := View.MAIN
 static var amount := 0.5
 
@@ -65,11 +72,21 @@ static func _wallet_name(duel: Control) -> String:
 
 ## Máy mới, hoặc hết phí mạng: cần một lần đồng ý trước khi chơi.
 static func _resume(card: Control, duel: Control) -> void:
-	_title(card, "Welcome back")
-	_coins(card, duel.snap.wallet.sol, 220)
-	duel._action(card, load(GREEN), Rect2(140, 400, 400, 140), "PLAY HERE", 52, func(): duel._run("add", [0]))
+	var why: Array = WHY.get(duel.snap.account.lapse, WHY.device)
+	_title(card, why[0])
+	_coins(card, duel.snap.wallet.sol, 176)
+	DuelUi.label(card, why[1], Rect2(0, 286, 680, 40), 32, DuelUi.CREAM)
+	_limits(card, duel, 330)
+	duel._action(card, load(GREEN), Rect2(140, 400, 400, 140), "APPROVE", 52, func(): duel._run("add", [0]))
 	DuelUi.link(card, "Cash out", Rect2(190, 560, 300, 60), func(): view = View.CASH_OUT)
 	DuelUi.link(card, "Log out", Rect2(190, 625, 300, 60), func(): duel._run("logout"))
+
+
+## What one approval allows, so nobody signs more than they mean to.
+static func _limits(card: Control, duel: Control, y: float) -> void:
+	var limits: Dictionary = duel.snap.limits
+	DuelUi.label(card, "Lets this device stake up to %d SOL in all, for %d days" % [limits.sol, limits.days],
+		Rect2(0, y, 680, 40), 27, DuelUi.DIM)
 
 
 static func _coins(card: Control, sol: float, y: float) -> void:
@@ -99,8 +116,9 @@ static func _add(card: Control, duel: Control, title: String) -> void:
 		var option := DuelUi.button(card, load("res://assets/ui/shop/frame-price.png"),
 			Rect2(52 + i * 198, 230, 180, 96), str(value).trim_suffix(".0"), 44, func(): amount = value)
 		option.modulate = Color.WHITE if on else Color(0.5, 0.45, 0.45)
-	DuelUi.label(card, "You have %.2f SOL in %s" % [duel.snap.account.pocket, duel.snap.account.name], Rect2(0, 350, 680, 40), 30,
+	DuelUi.label(card, "You have %.2f SOL in %s" % [duel.snap.account.pocket, duel.snap.account.name], Rect2(0, 340, 680, 40), 30,
 		DuelUi.DIM)
+	_limits(card, duel, 384)
 	duel._action(card, load(GREEN), Rect2(140, 440, 400, 140), "ADD %s SOL" % str(amount).trim_suffix(".0"), 48, func():
 		view = View.MAIN
 		duel._run("add", [amount]))
