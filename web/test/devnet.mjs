@@ -57,8 +57,13 @@ const walletOf = (keypair) => ({
     return transaction;
   },
 });
-const newClient = (keypair = funder) =>
-  new Client({ owner: walletOf(keypair), session: Keypair.generate() });
+/** Every player made here, to take the money back at the end. */
+const players = [];
+const newClient = (keypair = funder) => {
+  const player = new Client({ owner: walletOf(keypair), session: Keypair.generate() });
+  players.push({ player, keypair });
+  return player;
+};
 const client = newClient();
 const sol = (lamports) => (lamports / LAMPORTS_PER_SOL).toFixed(4);
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
@@ -343,7 +348,7 @@ const scenarios = {
     const players = [creator, holder, lone, offTier];
     for (const player of players) await player.cancel();
     for (const player of [...players, rival]) player.forget();
-    if (wrong) process.exit(1);
+    assert.equal(wrong, 0, "the program answered wrong");
   },
 
   /**
@@ -520,7 +525,42 @@ const scenarios = {
   },
 };
 
-await scenarios[process.argv[2] ?? "friend"]();
+/** What one signature costs. */
+const FEE_LAMPORTS = 5_000;
+
+async function drain(keypair) {
+  const lamports = (await client.base.getBalance(keypair.publicKey)) - FEE_LAMPORTS;
+  if (lamports <= 0) return 0;
+
+  const instruction = SystemProgram.transfer({ fromPubkey: keypair.publicKey, toPubkey: funder.publicKey, lamports });
+  await client.send(client.base, [instruction], walletOf(keypair));
+  return lamports;
+}
+
+/** Sends what the players still hold back to the funder. */
+async function sweep() {
+  let total = 0;
+  for (const { player, keypair } of players) {
+    try {
+      if ((await player.balance()) > 0) await player.cashOut();
+      total += await drain(player.session);
+      if (keypair !== funder) total += await drain(keypair);
+    } catch (failure) {
+      console.log("not swept:", keypair.publicKey.toBase58(), failure.message);
+    }
+  }
+  console.log(`${sol(total)} SOL back to the funder`);
+}
+
+const scenario = process.argv[2] ?? "friend";
+try {
+  await scenarios[scenario]();
+} catch (failure) {
+  console.error(failure);
+  process.exitCode = 1;
+}
+// The matches these leave open need their sessions later.
+if (!scenario.startsWith("rescue")) await sweep();
 // Open sockets would keep Node running.
 client.forget();
-process.exit(0);
+process.exit(process.exitCode ?? 0);
