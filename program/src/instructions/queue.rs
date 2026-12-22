@@ -30,10 +30,11 @@ fn is_waiting(game: &Game, meta: &Meta) -> bool {
         && !meta.settled
 }
 
-/// A match the queue names may be closed, joined, cancelled or delegated by now.
-fn waits_at(program_id: &Address, account: &AccountView) -> bool {
+/// A match the queue names may be closed, joined, cancelled or delegated by now. Its
+/// creator may also have made another one at the same address, at another stake.
+fn waits_at(program_id: &Address, account: &AccountView, stake: u64) -> bool {
     match load(program_id, account) {
-        Ok((game, meta)) => is_waiting(&game, &meta),
+        Ok((game, meta)) => meta.queued && meta.stake == stake && is_waiting(&game, &meta),
         Err(_) => false,
     }
 }
@@ -82,7 +83,7 @@ pub fn enqueue(program_id: &Address, accounts: &[AccountView]) -> ProgramResult 
     require_address(queued, &head)?;
 
     let stale = now > at.saturating_add(STALE_SECONDS);
-    if head != this && !stale && waits_at(program_id, queued) {
+    if head != this && !stale && waits_at(program_id, queued, meta.stake) {
         return Err(Error::QueueTaken.into());
     }
     write_entry(queue, &this, now)?;

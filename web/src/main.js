@@ -143,7 +143,7 @@ chain.onPlaced = (match) => {
   rememberKey();
 };
 
-const inviteKeyName = () => storageKey("invite-key");
+const inviteKeyName = () => storageKey(`invite-key-${chain.purse.toBase58()}`);
 
 /** Our own invite keeps its key, so that the link still works after a reload. */
 function rememberKey() {
@@ -151,9 +151,9 @@ function rememberKey() {
   if (key) localStorage.setItem(inviteKeyName(), JSON.stringify({ match: chain.match.toBase58(), key: writeKey(key) }));
 }
 
-function restoreKey() {
+function savedKey(match) {
   const saved = JSON.parse(localStorage.getItem(inviteKeyName()) ?? "null");
-  if (saved?.match === chain.match.toBase58()) chain.guestKey = readKey(saved.key);
+  return saved?.match === match ? readKey(saved.key) : null;
 }
 
 const rematchKey = () => storageKey("rematch");
@@ -169,9 +169,8 @@ async function rematch() {
   dropInvite();
 }
 
-/** After a reload: what we knew about the match we opened, its link and its rematch. */
-function restoreExtras() {
-  restoreKey();
+/** After a reload: whether the match we opened is an offer we made. */
+function restoreRematch() {
   const saved = JSON.parse(localStorage.getItem(rematchKey()) ?? "null");
   if (saved && matchAddress(chain.purse, saved.id).equals(chain.match)) {
     chain.rematching = { ...saved, rival: new PublicKey(saved.rival) };
@@ -190,8 +189,7 @@ function dropInvite() {
 
 /** Opens a match again if it is still ours to play, or ours to join. */
 async function reopen(address) {
-  await chain.open(address);
-  chain.guestKey = inviteKey;
+  await chain.open(address, inviteKey);
   // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
   const full = chain.state && !chain.state.players[1].wallet.equals(PublicKey.default);
   if (!chain.state || chain.state.settled || (chain.seat < 0 && full)) chain.forget();
@@ -201,17 +199,17 @@ async function resume() {
   // Our own match comes before an invite: money is on it.
   const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
   if (saved) {
-    await chain.open(saved).catch((failure) => {
+    await chain.open(saved, savedKey(saved)).catch((failure) => {
       // The rollup did not answer. A match of ours stays open and is read again.
       if (chain.seat < 0) throw failure;
     });
-    if (chain.seat >= 0 && !chain.state?.settled) return restoreExtras();
+    if (chain.seat >= 0 && !chain.state?.settled) return restoreRematch();
 
     // The stake of a reload just now may still land: keep watching for it.
     const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
     if (chain.seat < 0 && Math.abs(Date.now() - placedAt) < LANDING_MS) {
       chain.placedAt = placedAt;
-      return restoreExtras();
+      return restoreRematch();
     }
     chain.forget();
   }
@@ -257,7 +255,7 @@ const actions = {
   find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).finally(remember)) },
   giveup: { label: "Refunding", run: paying(() => client.giveUp()) },
   challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).finally(remember)) },
-  join: { label: "Joining", run: paying(() => client.join().then(remember)) },
+  join: { label: "Joining", run: paying((sol) => client.join(lamports(sol)).then(remember)) },
   cancel: { label: "Refunding", run: paying(() => client.cancel()) },
   rematch: { label: "Staking", run: paying(rematch) },
   meet: { label: "Joining", run: paying(() => client.meetRival().finally(remember)) },
@@ -413,6 +411,9 @@ async function restore() {
   }
   await resume();
 }
+
+// The full link pasted over one without its key changes only the hash, which loads nothing.
+window.addEventListener("hashchange", () => location.hash.startsWith(KEY_TAG) && location.reload());
 
 window.duel = {
   snapshot,

@@ -354,7 +354,7 @@ await b.rematch();
   const stranger = mk();
   await stranger.open(b.match);
   assert.equal(stranger.kept, true);
-  await assert.rejects(stranger.join(), /kept for someone else/);
+  await assert.rejects(stranger.join(5e7), /kept for someone else/);
   world.get(b.match.toBase58()).guest = stranger.purse;
   await a.tendRematch();
   assert.equal(a.offered, false);
@@ -366,12 +366,57 @@ await b.rematch();
   await a.create(5e7);
   assert.ok(a.guestKey && !a.kept);
   await b.open(a.match);
-  await assert.rejects(b.join(), /kept for someone else/);
+  await assert.rejects(b.join(5e7), /kept for someone else/);
   b.guestKey = Keypair.generate();
-  await assert.rejects(b.join(), /kept for someone else/);
+  await assert.rejects(b.join(5e7), /kept for someone else/);
   b.guestKey = a.guestKey;
-  await b.join();
+  await b.join(5e7);
   assert.ok(world.get(a.match.toBase58()).joined);
+}
+// the match is swapped for one at a higher stake after the player saw it
+[a, b] = game();
+{
+  a.forget();
+  await a.create(5e7);
+  await b.open(a.match, a.guestKey);
+  world.get(a.match.toBase58()).stake = 1e8;
+  await b.refresh();
+  await assert.rejects(b.join(5e7), /The stake changed/);
+  assert.equal(staked(b), 0);
+}
+// a swapped entry in the queue is dead: neither joined nor in the way
+[a, b] = game();
+for (const swap of [{ stake: 1e8 }, { guest: Keypair.generate().publicKey }, { queued: false }]) {
+  const entry = Keypair.generate().publicKey;
+  const plain = {
+    phase: 0,
+    settled: false,
+    joined: false,
+    queued: true,
+    stake: 5e7,
+    matchId: 1,
+    deadline: clock + 900,
+  };
+  const seats = [{ wallet: b.purse }, { wallet: none }];
+  world.set(entry.toBase58(), { ...plain, guest: null, players: seats });
+  a.readQueue = async () => ({ match: entry, at: clock });
+  assert.ok((await a.queueEntry(5e7)).state);
+  world.set(entry.toBase58(), { ...plain, guest: null, players: seats, ...swap });
+  assert.equal((await a.queueEntry(5e7)).state, null);
+}
+// the first read fails, and the link's key is still known afterwards
+[a, b] = game();
+{
+  a.forget();
+  await a.create(5e7);
+  const read = b.refresh;
+  b.refresh = async () => {
+    throw new Error("offline");
+  };
+  await assert.rejects(b.open(a.match, a.guestKey), /offline/);
+  b.refresh = read;
+  await b.refresh();
+  assert.equal(b.kept, false);
 }
 // not after a match that never started
 [a, b] = game();

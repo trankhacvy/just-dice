@@ -182,7 +182,9 @@ export class FakeClient {
     return "";
   }
 
-  async join() {
+  async join(stake = this.state.stake) {
+    if (stake !== this.state.stake) throw new Error("The stake changed. Look again");
+
     await pause(TX_MS);
     this.lamports -= this.state.stake;
     this.state.players[1].wallet = this.purse;

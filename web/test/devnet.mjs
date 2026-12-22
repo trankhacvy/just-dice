@@ -253,7 +253,7 @@ async function takeBack(label, match, before, direct) {
 /** Two players with money for two matches, after their first one was paid. Seat 0 comes first. */
 async function playedMatch() {
   const { creator, rival } = await seated(2 * STAKE + MATCH_COST);
-  await rival.join();
+  await rival.join(STAKE);
   await creator.until(() => creator.delegated, "rival joined");
   await creator.start();
   await play([creator, rival]);
@@ -300,7 +300,7 @@ const scenarios = {
     const { creator, rival } = await seated();
     const { match } = creator;
     console.log("match", match.toBase58());
-    await rival.join();
+    await rival.join(STAKE);
     await creator.until(() => creator.delegated, "rival joined");
     const staked = await money([creator, rival]);
     await creator.start();
@@ -431,7 +431,7 @@ const scenarios = {
       const { creator, rival } = await seated();
       // The creator's stake already left its purse when the match was created.
       const stakes = await Promise.all([creator.balance(), rival.balance()]);
-      await rival.join(validator);
+      await rival.join(STAKE, validator);
       await creator.until(() => creator.delegated, "delegation");
       matches[label] = {
         match: creator.match.toBase58(),
@@ -622,7 +622,7 @@ const scenarios = {
     const { creator, rival } = await seated();
     const match = creator.match;
     console.log("match", match.toBase58());
-    await rival.join();
+    await rival.join(STAKE);
     await creator.until(() => creator.delegated, "rival joined");
     await creator.start();
     creator.forget();
