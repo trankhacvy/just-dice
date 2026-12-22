@@ -1,10 +1,13 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import "./engine.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Client, DISPLACED, LANDING_MS, SESSION_BUDGET, SESSION_SECONDS } from "./client.js";
+import {
+  Client, DISPLACED, EXPIRE, LANDING_MS, MEET, REMATCH_SECONDS, SESSION_BUDGET, SESSION_SECONDS,
+} from "./client.js";
 import { FakeClient } from "./fake.js";
 import {
   FEE_SHARE, INVITED_START_SECONDS, MATCH_COST, Phase, QUEUED_START_SECONDS, STALL_SECONDS, WAITING,
+  matchAddress,
 } from "./protocol.js";
 import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 
@@ -126,7 +129,29 @@ chain.onPlaced = (match) => {
 
   remember();
   localStorage.setItem(storageKey("placed"), String(Date.now()));
+  rememberRematch();
 };
+
+const rematchKey = () => storageKey("rematch");
+
+/** An offer of a rematch is saved, so that a reload still takes it back in time. */
+function rememberRematch() {
+  const next = chain.rematching;
+  if (next) localStorage.setItem(rematchKey(), JSON.stringify({ ...next, rival: next.rival.toBase58() }));
+}
+
+async function rematch() {
+  await client.rematch().finally(remember);
+  dropInvite();
+}
+
+/** After a reload: whether the match we opened is an offer we made. */
+function restoreRematch() {
+  const saved = JSON.parse(localStorage.getItem(rematchKey()) ?? "null");
+  if (saved && matchAddress(chain.purse, saved.id).equals(chain.match)) {
+    chain.rematching = { ...saved, rival: new PublicKey(saved.rival) };
+  }
+}
 
 /** The invite is used up. Left in the address, a reload would open it again. */
 function dropInvite() {
@@ -152,13 +177,13 @@ async function resume() {
       // The rollup did not answer. A match of ours stays open and is read again.
       if (chain.seat < 0) throw failure;
     });
-    if (chain.seat >= 0 && !chain.state?.settled) return;
+    if (chain.seat >= 0 && !chain.state?.settled) return restoreRematch();
 
     // The stake of a reload just now may still land: keep watching for it.
     const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
     if (chain.seat < 0 && Math.abs(Date.now() - placedAt) < LANDING_MS) {
       chain.placedAt = placedAt;
-      return;
+      return restoreRematch();
     }
     chain.forget();
   }
@@ -206,6 +231,9 @@ const actions = {
   challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).finally(remember)) },
   join: { label: "Joining", run: paying(() => client.join().then(remember)) },
   cancel: { label: "Refunding", run: paying(() => client.cancel()) },
+  rematch: { label: "Staking", run: paying(rematch) },
+  meet: { label: "Joining", run: paying(() => client.meetRival().finally(remember)) },
+  expire: { label: "Refunding", run: paying(() => client.expireRematch()) },
   start: { label: "Shuffling the draft", run: () => client.start() },
   pick: { label: "Drafting", run: (index, die, face) => client.pick(index, die, face) },
   roll: { label: "Rolling", run: () => client.roll() },
@@ -252,7 +280,9 @@ function matchSnapshot() {
 
   const id = client.match.toBase58();
   // Whoever waited this long may have looked away. Starting without them would cost their stake.
-  const waited = state.deadline - (state.queued ? QUEUED_START_SECONDS : INVITED_START_SECONDS) - state.matchId / 1000;
+  // A rematch takes its id from the match before it, so there the tap counts.
+  const since = client.rematching?.at ?? state.matchId / 1000;
+  const waited = state.deadline - (state.queued ? QUEUED_START_SECONDS : INVITED_START_SECONDS) - since;
   const unstarted = joined && client.delegated && state.phase === Phase.LOBBY && !state.vsBot;
   // Lượt của bot không bao giờ hết hạn: không có gì để đòi.
   const botTurn = state.vsBot && state.turn === 1 && !WAITING.includes(state.phase);
@@ -268,6 +298,13 @@ function matchSnapshot() {
     costKept: state.endsAt > 0 && !client.takeAt,
     waitsForCreator: unstarted && seat === 1,
     askStart: unstarted && seat === 0 && waited > ASK_START_SECONDS,
+    rematch: {
+      can: client.canRematch,
+      offered: client.offered,
+      waiting: !!client.rematching && !joined && state.phase === Phase.LOBBY,
+      secondsLeft: client.rematching ? Math.max(0, Math.ceil(client.rematching.at + REMATCH_SECONDS - client.now())) : 0,
+      unanswered: client.unanswered,
+    },
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
     // The match id is when the creator began to wait.
@@ -317,9 +354,12 @@ async function follow() {
 
   await client.nudge();
   await client.findPayout();
-  // A hidden page cannot start a match, so it lets its place go stale until it is seen again.
+  const step = await client.tendRematch();
+  if (step === EXPIRE) return run("expire");
+  // Nobody looks at a hidden page: it joins no match, and lets its place in the queue go stale.
   if (document.hidden) return;
-  if ((await client.keepWaiting()) === DISPLACED) run("giveup");
+  if (step === MEET) return run("meet");
+  if ((await client.keepWaiting()) === DISPLACED) return run("giveup");
 }
 
 async function watch() {

@@ -33,6 +33,7 @@ test: $(DELEGATION_SO)
 # Godot exits 0 on a script error, so the log is searched.
 check: test
 	@mkdir -p build
+	cd web && node test/rematch.mjs
 	@cd web && npm run build > ../$(LOG) 2>&1 || { tail -20 ../$(LOG); echo "check: build failed"; exit 1; }
 	@if grep -E 'SCRIPT ERROR|Parse Error|Compile Error|✘' $(LOG); then echo "check: build has errors"; exit 1; fi
 # The export does not parse every script, so load them as the game does.
@@ -41,7 +42,7 @@ check: test
 	@echo "check: passed"
 
 devnet:
-	cd web && for scenario in friend cancel refuse strangers waiting absent held; do node test/devnet.mjs $$scenario || exit 1; done
+	cd web && for scenario in friend cancel refuse strangers waiting absent held rematch rematch-race rematch-timeout; do node test/devnet.mjs $$scenario || exit 1; done
 
 $(DELEGATION_SO):
 	@mkdir -p $(dir $@)

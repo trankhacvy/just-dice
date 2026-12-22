@@ -174,8 +174,10 @@ func _apply() -> void:
 	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
 		int(state.seat), state.joined, state.settled, picked, reroll, snap.busy, state.canClaim,
 		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling(), state.payoutLate, snap.payout,
-		DuelTutor.active(state)]
-	if phase == Phase.FINISHED:
+		"%s %s %s" % [DuelTutor.active(state), state.rematch.can, state.rematch.offered]]
+	# Giving up our own offer to join the rival looks finished for a moment.
+	var moving: bool = snap.busy in ENTERING and not state.joined
+	if phase == Phase.FINISHED and not moving:
 		_show("result", key, _draw_result)
 	elif state.askStart and snap.busy == "":
 		_show("found", "", _draw_found)
@@ -184,6 +186,8 @@ func _apply() -> void:
 		_show("starting", "stuck" if _waiting > STUCK_SECONDS else "", _draw_starting)
 	elif state.queued and not state.joined and int(state.seat) >= 0:
 		_show("finding", "%s|%s|%s" % [state.queuedSeconds >= QUIET_SECONDS, _copied, snap.busy], _draw_finding)
+	elif state.rematch.waiting:
+		_show("rematch", snap.busy, _draw_rematch)
 	elif not state.joined:
 		_show("invited" if int(state.seat) < 0 else "waiting", key,
 			_draw_invited if int(state.seat) < 0 else _draw_waiting)
@@ -408,6 +412,17 @@ func _draw_finding() -> void:
 	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1140, 360, 90), func(): _run("cancel"))
 
 
+## We offered a rematch. The client takes the offer back by itself when nobody answers.
+func _draw_rematch() -> void:
+	var state: Dictionary = snap.match
+	_monster(Vector2(360, 860), 0.95)
+	DuelUi.label(_screen, "Rematch\noffered", Rect2(0, 130, 720, 190), 78, DuelUi.CREAM)
+	_coin_line(_screen, "%.2f pot" % (state.stake * 2), 336, 48, DuelUi.GOLD)
+	_status = DuelUi.label(_screen, "", Rect2(0, 900, 720, 50), 34, DuelUi.CREAM)
+	_loader(_screen, Vector2(360, 1010), 13)
+	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1140, 360, 90), func(): _run("cancel"))
+
+
 ## A rival came after a long wait. The player may have looked away, so nothing starts without a tap.
 func _draw_found() -> void:
 	var state: Dictionary = snap.match
@@ -510,6 +525,9 @@ func _stake_coin(from: float, amount: float) -> void:
 
 ## Một dòng nói đang chờ gì. Cập nhật tại chỗ để đồng xu không bay lại.
 func _update_status() -> void:
+	if _screen_name == "rematch" and is_instance_valid(_status) and snap.match != null:
+		_status.text = "Waiting for an answer  " + _clock(int(snap.match.rematch.secondsLeft))
+		return
 	if _screen_name == "found" and is_instance_valid(_status) and snap.match != null:
 		_status.text = "Start in %d s or the match is off" % int(snap.match.secondsLeft)
 		return
@@ -655,14 +673,14 @@ func _draw_result() -> void:
 	# Kèo huỷ khi chưa ai nhận được chain ghi là ghế 0 thắng.
 	if not state.joined:
 		won = false
-		title = "CANCELLED"
+		title = "NO ANSWER" if state.rematch.unanswered else "CANCELLED"
 		amount = "Stake returned"
 
 	var veil := ColorRect.new()
-	veil.color = Color(0, 0, 0, 0.74)
+	veil.color = Color(0, 0, 0, 0.86)
 	veil.size = Vector2(720, 1280)
 	_screen.add_child(veil)
-	DuelUi.label(_screen, title, Rect2(0, 310, 720, 160), 136 if title != "CANCELLED" else 100,
+	DuelUi.label(_screen, title, Rect2(0, 310, 720, 160), 136 if state.joined else 100,
 		DuelUi.GOLD if won else DuelUi.CREAM)
 	var staked: bool = not state.vsBot
 	if staked:
@@ -683,8 +701,7 @@ func _draw_result() -> void:
 	if state.payoutLate and not busy:
 		DuelUi.button(_screen, load("res://assets/ui/shop/button-green.png"), Rect2(150, 760, 420, 140),
 			"COLLECT", 60, func(): _run("collect"))
-	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 930, 460, 164),
-		"PLAY AGAIN", 60, func(): _run("leave"))
+	_draw_again(state)
 	if state.vsBot:
 		DuelTutor.finish()
 	if state.vsBot and _guest():
@@ -694,6 +711,35 @@ func _draw_result() -> void:
 	if state.settled and snap.payout != "" and snap.payout != "fake":
 		DuelUi.link(_screen, "View receipt", Rect2(180, 620, 360, 70), func():
 			_js("open", "https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
+
+
+## The way on from a result: another match with the same rival, another practice, or home.
+func _draw_again(state: Dictionary) -> void:
+	var red := load("res://assets/ui/button-roll.png")
+	var main := Rect2(130, 930, 460, 164)
+	if not state.vsBot and not state.rematch.can:
+		# Until the payout lands there is nothing to stake again.
+		if state.settled:
+			_action(_screen, red, main, "HOME", 72, func(): _run("leave"))
+		else:
+			DuelUi.link(_screen, "Home", Rect2(180, 1120, 360, 90), func(): _run("leave"))
+		return
+
+	if state.vsBot:
+		_action(_screen, red, main, "PLAY AGAIN", 60, func(): _run("practice"))
+	else:
+		if state.rematch.offered:
+			DuelUi.label(_screen, "Your rival wants a rematch!", Rect2(0, 860, 720, 50), 40, DuelUi.GOLD)
+		_action(_screen, red, main, "REMATCH " + str(state.stake), 52, func(): _again(state.stake))
+		DuelUi.label(_screen, "Match cost %s SOL. %s" % [snap.matchCost, _fee_text()], Rect2(0, 1098, 720, 36), 26, DuelUi.DIM)
+	DuelUi.link(_screen, "Home", Rect2(180, 1140, 360, 90), func(): _run("leave"))
+
+
+func _again(amount: float) -> void:
+	if _poor(amount):
+		_open_sheet(Sheet.WALLET)
+		return
+	_run("rematch")
 
 
 # ---------- tấm trượt ----------
