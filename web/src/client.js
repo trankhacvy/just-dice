@@ -153,7 +153,9 @@ export class Client {
     if (slot < this.slots[chain]) return;
     this.slots[chain] = slot;
 
-    if (chain === "base") {
+    if (chain === "base" && !info?.data.length) {
+      this.closed();
+    } else if (chain === "base") {
       this.delegated = info.owner.equals(program.DELEGATION);
       // While delegated, the copy on Solana is stale. It still says who plays and
       // when the match ends, which is all a rescue needs.
@@ -163,6 +165,18 @@ export class Client {
       this.load(info.data);
     }
     this.wakers.splice(0).forEach((wake) => wake(true));
+  }
+
+  /**
+   * The account is gone. Only a paid match can be closed, and either player may close it
+   * while the other still looks at the result, so the result stays. A match whose end we
+   * never saw has nothing left to show.
+   */
+  closed() {
+    this.delegated = false;
+    if (!this.state) return;
+
+    this.state = this.state.phase === Phase.FINISHED ? { ...this.state, settled: true } : null;
   }
 
   /** Resolves true on the next update, false if none came in time. */
@@ -176,7 +190,9 @@ export class Client {
   async read(chain) {
     const match = this.match;
     const { value, context } = await this[chain].getAccountInfoAndContext(match, "processed");
-    if (value && match === this.match) this.receive(chain, value, context.slot);
+    if (match !== this.match) return;
+    // Nothing on the rollup only means the match is not there yet.
+    if (value || chain === "base") this.receive(chain, value, context.slot);
   }
 
   /** Reads the match from wherever it lives now. */

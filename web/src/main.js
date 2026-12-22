@@ -2,7 +2,7 @@
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { Client } from "./client.js";
 import { FakeClient } from "./fake.js";
-import { MATCH_COST, Phase, STALL_SECONDS, WAITING } from "./protocol.js";
+import { FEE_SHARE, MATCH_COST, Phase, STALL_SECONDS, WAITING } from "./protocol.js";
 import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 
 const BALANCE_MS = 4000;
@@ -235,6 +235,7 @@ function snapshot() {
     error,
     vrfMs: client.vrfMs,
     matchCost: MATCH_COST / LAMPORTS_PER_SOL,
+    feeShare: FEE_SHARE,
     payout: client.payout,
     invite: client.match && !client.state?.vsBot
       ? `${location.origin}${location.pathname}?match=${client.match.toBase58()}`

@@ -26,6 +26,8 @@ export const WAITING = [Phase.DEALING, Phase.ROLLING, Phase.RESOLVING];
 export const KEEP = 255;
 /** What each player also pays per match, in lamports. It covers the rollup session. */
 export const MATCH_COST = 1_500_000;
+/** The part of the pot a win pays to the treasury. */
+export const FEE_SHARE = 0.05;
 /** Seconds past the deadline before a match the oracle abandoned can be voided. */
 export const STALL_SECONDS = 300;
 /** Seconds past its end before a delegated match can be asked back from its validator. */
