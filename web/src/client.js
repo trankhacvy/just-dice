@@ -389,7 +389,8 @@ export class Client {
       if (!failure.refused) throw failure;
 
       // Another tab may have made this very match. Then the page must keep its address.
-      if (!(await this.base.getAccountInfo(match, "confirmed"))) this.unplaced();
+      const there = await this.matchAt(match).catch(() => true);
+      if (!there) this.unplaced();
       this.forget();
       throw failure;
     }
@@ -417,6 +418,13 @@ export class Client {
     await this.refresh();
     if (this.seat >= 0) throw new Error("Your match just opened");
     if (Math.abs(Date.now() - this.placedAt) < LANDING_MS) throw new Error("Still checking your last stake. Try again in a minute");
+  }
+
+  /** Any match at `address`, as Solana last saw it, also while the rollup has it. */
+  async matchAt(address) {
+    const account = await this.base.getAccountInfo(address, "confirmed");
+    const ours = account && [program.PROGRAM, program.DELEGATION].some((owner) => account.owner.equals(owner));
+    return ours && account.data.length === program.MATCH_LEN ? program.decode(Buffer.from(account.data)) : null;
   }
 
   /** The match at `address` if it still waits for a second player on Solana. */
@@ -554,29 +562,29 @@ export class Client {
 
     const next = this.nextMatch();
     const old = this.match;
+    const theirs = program.matchAddress(next.rival, next.id);
+    const joined = await this.matchAt(theirs);
+    if (joined && !joined.settled && joined.players[1].wallet.equals(this.purse)) {
+      // Another tab accepted already.
+      await this.open(theirs);
+      return;
+    }
     const offer = await this.rivalOffer(next);
     // Its rent goes back to the house. Either player may do it, so losing the race is fine.
     this.onBase(program.closeMatch(old)).catch(() => {});
     if (offer) return this.joinOffer(offer, next.stake);
 
     const address = program.matchAddress(this.purse, next.id);
-    const mine = await this.base.getAccountInfo(address, "confirmed");
-    if (mine && !this.takenBack(mine)) {
-      // Another tab made the offer already.
+    const mine = await this.matchAt(address);
+    if (mine && !mine.settled) {
+      // Another tab made the offer already, so its minute has begun.
       await this.open(address);
-      this.rematching = next;
+      this.rematching = { ...next, at: mine.deadline - program.LOBBY_SECONDS };
       return;
     }
     // An offer we took back earlier still holds the address until it is closed.
     const before = (match) => (mine ? [program.closeMatch(match)] : []);
     await this.place(next.stake, { id: next.id, rematch: next, before });
-  }
-
-  /** Whether an account is a match of ours that was cancelled and not closed yet. */
-  takenBack(account) {
-    if (!account.owner.equals(program.PROGRAM)) return false;
-
-    return program.decode(Buffer.from(account.data)).settled;
   }
 
   async joinOffer(offer, stake) {
@@ -689,8 +697,14 @@ export class Client {
         program.delegate(session, this.match, validator),
       );
     } catch (failure) {
-      if (failure.refused) this.unplaced();
-      throw failure;
+      if (!failure.refused) throw failure;
+
+      // Another tab of this player may have joined first. Then the match is on.
+      await this.refresh().catch(() => {});
+      if (this.seat !== 1) {
+        this.unplaced();
+        throw failure;
+      }
     }
     await this.refresh();
     return this.until(() => this.delegated, "joining");

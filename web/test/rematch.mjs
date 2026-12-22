@@ -9,6 +9,33 @@ let clock = 1000;
 const refuse = (code) => Object.assign(new Error("refused " + code), { refused: true, code });
 const none = PublicKey.default;
 let stakes = new Map();
+/** The bytes of a match, as far as the client reads them here. */
+const encode = (s) => {
+  const data = Buffer.alloc(p.MATCH_LEN);
+  data[0] = s.phase;
+  data[28] = s.settled ? 1 : 0;
+  data.writeBigUInt64LE(BigInt(s.matchId ?? 0), 30);
+  data.writeBigUInt64LE(BigInt(s.stake ?? 0), 38);
+  data.writeBigUInt64LE(BigInt(s.deadline ?? 0), 46);
+  s.players[0].wallet.toBuffer().copy(data, 58);
+  s.players[1].wallet.toBuffer().copy(data, 144);
+  return data;
+};
+/** A second tab: the same purse and result, another page. */
+const tabOf = (c) => {
+  const tab = Object.assign(mk(), {
+    purse: c.purse,
+    owner: c.owner,
+    match: c.match,
+    state: { ...c.state },
+    cleared: 0,
+  });
+  tab.onPlaced = (match) => {
+    if (!match) tab.cleared++;
+  };
+  return tab;
+};
+const staked = (...cs) => cs.reduce((sum, c) => sum + (stakes.get(c) ?? 0), 0);
 const mk = () => {
   const k = Keypair.generate();
   const c = new Client({ owner: { publicKey: k.publicKey }, session: Keypair.generate() });
@@ -33,7 +60,10 @@ const mk = () => {
   c.base = {
     getAccountInfo: async (a) =>
       world.has(a.toBase58())
-        ? { owner: p.PROGRAM, data: Buffer.alloc(238).fill(world.get(a.toBase58()).settled ? 1 : 0, 28, 29) }
+        ? {
+            owner: world.get(a.toBase58()).joined ? p.DELEGATION : p.PROGRAM,
+            data: encode(world.get(a.toBase58())),
+          }
         : null,
   };
   c.lose = false;
@@ -240,6 +270,47 @@ assert.equal(a.seat, 0);
   await Promise.allSettled([a.rematch(), tab.rematch()]);
   assert.equal((stakes.get(a) ?? 0) + (stakes.get(tab) ?? 0), 1);
   assert.equal(cleared, 0);
+}
+// both tabs accept at once: one stake, both follow the match, the saved address stays
+[a, b] = game();
+await b.rematch();
+{
+  const tab = tabOf(a);
+  await Promise.all([a.rematch(), tab.rematch()]);
+  assert.equal(staked(a, tab), 1);
+  assert.ok(same(a, b) && same(tab, b));
+  assert.equal(tab.cleared, 0);
+}
+// the second tab taps after the first one joined: no second stake
+[a, b] = game();
+await b.rematch();
+{
+  const tab = tabOf(a);
+  await a.rematch();
+  await tab.rematch();
+  assert.equal(staked(a, tab), 1);
+  assert.ok(same(tab, b));
+}
+// an offer adopted by a second tab keeps its own minute
+[a, b] = game();
+{
+  const tab = tabOf(a);
+  await a.rematch();
+  clock += 40;
+  await tab.rematch();
+  clock += 21;
+  assert.equal(await tab.tendRematch(), EXPIRE);
+}
+// lamports sent ahead to the next address are not an offer
+[a, b] = game();
+{
+  const plain = a.base.getAccountInfo;
+  let ahead = true;
+  a.base.getAccountInfo = async (x) =>
+    ahead ? { owner: PublicKey.default, data: Buffer.alloc(0) } : plain(x);
+  await a.rematch();
+  ahead = false;
+  assert.equal(staked(a), 1);
 }
 // the offer is known before the stake leaves
 [a, b] = game();
