@@ -59,10 +59,12 @@ pub enum Error {
     UnknownValidator = 7,
     UnknownOracle = 8,
     TooLate = 9,
-    BotStake = 10,
+    // 10 was BotStake.
     SessionExpired = 11,
     OverBudget = 12,
     QueueTaken = 13,
+    SeatKept = 14,
+    OtherStake = 15,
 }
 
 impl From<Error> for ProgramError {

@@ -41,7 +41,7 @@ const SILENT_VALIDATOR = new PublicKey("mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1
 /** The program's answers, from its Error enum. */
 const Refusal = Object.freeze({
   WRONG_PHASE: 0, NOT_YOURS: 2, BAD_STAKE: 3, UNKNOWN_VALIDATOR: 7,
-  BOT_STAKE: 10, SESSION_EXPIRED: 11, OVER_BUDGET: 12, QUEUE_TAKEN: 13,
+  SESSION_EXPIRED: 11, OVER_BUDGET: 12, QUEUE_TAKEN: 13, SEAT_KEPT: 14, OTHER_STAKE: 15,
 });
 const WITHDRAW_FEES = 19;
 /** How long the rent and the unused deposit may take to reach the house. */
@@ -157,8 +157,16 @@ async function seated(purse = STAKE) {
   await prepare(rival, purse);
   await creator.create(STAKE);
   await rival.open(creator.match.toBase58());
+  // What the invite link carries.
+  rival.guestKey = creator.guestKey;
   return { creator, rival };
 }
+
+/** Joins without delegating, which the client never does. */
+const joinOnly = (player, match, key) =>
+  player.send(player.base, [
+    program.join(player.session.publicKey, player.purse, match, STAKE, key?.publicKey),
+  ], player.signer, key ? [key] : []);
 
 /** The program's error code for instructions it should refuse, undefined if it takes them. Sends nothing. */
 async function refusal(instructions, signers) {
@@ -313,7 +321,7 @@ const scenarios = {
   /** A cancelled match gives back stake and cost, takes no fee, and can be closed. */
   async cancel() {
     const { creator, rival } = await seated();
-    await rival.onBase(program.join(rival.session.publicKey, rival.purse, creator.match));
+    await joinOnly(rival, creator.match, creator.guestKey);
     await creator.refresh();
     const staked = await money([creator, rival]);
     await creator.cancel();
@@ -332,15 +340,17 @@ const scenarios = {
   async refuse() {
     await assertQueueFree();
     const { creator, rival } = await seated();
-    await rival.onBase(program.join(rival.session.publicKey, rival.purse, creator.match));
+    await joinOnly(rival, creator.match, creator.guestKey);
 
     // A stranger holds the queue. Two more have an open match that never went through it.
     const holder = await stranger();
     await holder.find(STAKE);
     const lone = await stranger();
     await lone.create(STAKE);
+    const open = await stranger();
+    await open.place(STAKE);
     const offTier = await stranger(OFF_TIER_STAKE);
-    await offTier.create(OFF_TIER_STAKE);
+    await offTier.place(OFF_TIER_STAKE);
     const enqueue = (player, stake, queued) =>
       program.enqueue(player.session.publicKey, player.match, stake, queued);
 
@@ -348,8 +358,12 @@ const scenarios = {
     const id = Date.now();
     const next = program.matchAddress(purse, id);
     const stake = (lamports) => program.create(session.publicKey, purse, next, id, lamports);
-    const bot = stake(STAKE);
-    bot.data[bot.data.length - 1] = 1;
+    const sit = (match, lamports, guest) =>
+      program.join(holder.session.publicKey, holder.purse, match, lamports, guest);
+    const top2 = SystemProgram.transfer({
+      fromPubkey: funder.publicKey, toPubkey: holder.purse, lamports: STAKE + MATCH_COST,
+    });
+    const wrongKey = Keypair.generate();
     const now = Math.floor(Date.now() / 1000);
     const limit = (expiresAt, budget) => program.fund(funder.publicKey, session.publicKey, expiresAt, budget);
     const top = SystemProgram.transfer({ fromPubkey: funder.publicKey, toPubkey: purse, lamports: STAKE + MATCH_COST });
@@ -368,18 +382,26 @@ const scenarios = {
     const cases = [
       ["a match on the test validator", Refusal.UNKNOWN_VALIDATOR,
         [program.delegate(session.publicKey, match, SILENT_VALIDATOR)], [session]],
-      ["a stake against the bot", Refusal.BOT_STAKE, [bot], [session]],
+      ["a seat kept for the holder of a link", Refusal.SEAT_KEPT, [sit(lone.match, STAKE)], [holder.session]],
+      ["another key than the one in the link", Refusal.SEAT_KEPT,
+        [sit(lone.match, STAKE, wrongKey.publicKey)], [holder.session, wrongKey]],
+      ["joining at another stake", Refusal.OTHER_STAKE,
+        [sit(lone.match, STAKE * 2, lone.guestKey.publicKey)], [holder.session, lone.guestKey]],
       ["a stake under 0.05 SOL", Refusal.BAD_STAKE, [stake(STAKE - 1)], [session]],
       ["a stake past the budget", Refusal.OVER_BUDGET, [limit(now + 600, STAKE - 1), top, stake(STAKE)], both],
       ["a stake after the session ended", Refusal.SESSION_EXPIRED, [limit(now - 600, STAKE), top, stake(STAKE)], both],
       ["closing a match that is not paid", Refusal.WRONG_PHASE, [program.closeMatch(match)], [session]],
-      ["a queue another player holds", Refusal.QUEUE_TAKEN,
+      ["a kept match in the queue", Refusal.WRONG_PHASE,
         [enqueue(lone, STAKE, holder.match)], [lone.session]],
+      ["a queue another player holds", Refusal.QUEUE_TAKEN,
+        [enqueue(open, STAKE, holder.match)], [open.session]],
       ["a queue at a stake that is not a tier", Refusal.BAD_STAKE,
         [enqueue(offTier, OFF_TIER_STAKE, offTier.match)], [offTier.session]],
       ["fees to a stranger", Refusal.NOT_YOURS, [fees(session.publicKey, 1)], [session]],
       // The same transactions with nothing wrong in them, so a refusal above means what it says.
       ["a stake within the limits", undefined, [limit(now + 600, STAKE), top, stake(STAKE)], both],
+      ["the right key and stake", undefined,
+        [top2, sit(lone.match, STAKE, lone.guestKey.publicKey)], [funder, holder.session, lone.guestKey]],
       ["fees to the authority", undefined, [fees(funder.publicKey, 1)], [funder]],
     ];
     let wrong = 0;
@@ -390,7 +412,7 @@ const scenarios = {
     }
 
     // Leave the queue dead.
-    const players = [creator, holder, lone, offTier];
+    const players = [creator, holder, lone, open, offTier];
     for (const player of players) await player.cancel();
     for (const player of [...players, rival]) player.forget();
     assert.equal(wrong, 0, "the program answered wrong");
@@ -527,7 +549,7 @@ const scenarios = {
     const [creator, joiner] = await Promise.all([stranger(), stranger()]);
     await creator.find(STAKE);
     await joiner.open(creator.match);
-    await joiner.onBase(program.join(joiner.session.publicKey, joiner.purse, creator.match));
+    await joinOnly(joiner, creator.match);
 
     const start = Date.now();
     while (!creator.delegated) {

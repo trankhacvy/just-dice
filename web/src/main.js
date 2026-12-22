@@ -1,6 +1,7 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import "./engine.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
+import { Buffer } from "buffer";
 import {
   Client, DISPLACED, EXPIRE, LANDING_MS, MEET, REMATCH_SECONDS, SESSION_BUDGET, SESSION_SECONDS,
 } from "./client.js";
@@ -28,6 +29,12 @@ const REFRESH_MS = params.has("fake") ? 350 : 3000;
 const fake = params.has("fake");
 const slot = (fake ? "fake-" : "") + (params.get("player") ?? "1");
 const storageKey = (name) => `dice-duel-${name}-${slot}`;
+
+/** A key as text for a link, and back. A damaged one is no key at all. */
+const writeKey = (keypair) => Buffer.from(keypair.secretKey.subarray(0, 32)).toString("hex");
+function readKey(text) {
+  return /^[0-9a-f]{64}$/.test(text) ? Keypair.fromSeed(Uint8Array.from(Buffer.from(text, "hex"))) : null;
+}
 
 function savedKeypair(name) {
   const saved = localStorage.getItem(storageKey(name));
@@ -62,6 +69,9 @@ let balance = 0;
 let pocket = 0;
 let busy = "";
 let error = "";
+/** The key of an invite link. It follows the #, so it never reaches a server. */
+const KEY_TAG = "#k=";
+let inviteKey = location.hash.startsWith(KEY_TAG) ? readKey(location.hash.slice(KEY_TAG.length)) : null;
 let invite = params.get("match") ?? (params.has("invite") ? "fake" : "");
 // Ví extension đang nối.
 let link = null;
@@ -130,7 +140,21 @@ chain.onPlaced = (match) => {
   remember();
   localStorage.setItem(storageKey("placed"), String(Date.now()));
   rememberRematch();
+  rememberKey();
 };
+
+const inviteKeyName = () => storageKey("invite-key");
+
+/** Our own invite keeps its key, so that the link still works after a reload. */
+function rememberKey() {
+  const key = chain.guestKey;
+  if (key) localStorage.setItem(inviteKeyName(), JSON.stringify({ match: chain.match.toBase58(), key: writeKey(key) }));
+}
+
+function restoreKey() {
+  const saved = JSON.parse(localStorage.getItem(inviteKeyName()) ?? "null");
+  if (saved?.match === chain.match.toBase58()) chain.guestKey = readKey(saved.key);
+}
 
 const rematchKey = () => storageKey("rematch");
 
@@ -145,8 +169,9 @@ async function rematch() {
   dropInvite();
 }
 
-/** After a reload: whether the match we opened is an offer we made. */
-function restoreRematch() {
+/** After a reload: what we knew about the match we opened, its link and its rematch. */
+function restoreExtras() {
+  restoreKey();
   const saved = JSON.parse(localStorage.getItem(rematchKey()) ?? "null");
   if (saved && matchAddress(chain.purse, saved.id).equals(chain.match)) {
     chain.rematching = { ...saved, rival: new PublicKey(saved.rival) };
@@ -156,14 +181,17 @@ function restoreRematch() {
 /** The invite is used up. Left in the address, a reload would open it again. */
 function dropInvite() {
   invite = "";
+  inviteKey = null;
   const url = new URL(location.href);
   url.searchParams.delete("match");
+  url.hash = "";
   history.replaceState(null, "", url);
 }
 
 /** Opens a match again if it is still ours to play, or ours to join. */
 async function reopen(address) {
   await chain.open(address);
+  chain.guestKey = inviteKey;
   // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
   const full = chain.state && !chain.state.players[1].wallet.equals(PublicKey.default);
   if (!chain.state || chain.state.settled || (chain.seat < 0 && full)) chain.forget();
@@ -177,13 +205,13 @@ async function resume() {
       // The rollup did not answer. A match of ours stays open and is read again.
       if (chain.seat < 0) throw failure;
     });
-    if (chain.seat >= 0 && !chain.state?.settled) return restoreRematch();
+    if (chain.seat >= 0 && !chain.state?.settled) return restoreExtras();
 
     // The stake of a reload just now may still land: keep watching for it.
     const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
     if (chain.seat < 0 && Math.abs(Date.now() - placedAt) < LANDING_MS) {
       chain.placedAt = placedAt;
-      return restoreRematch();
+      return restoreExtras();
     }
     chain.forget();
   }
@@ -297,6 +325,7 @@ function matchSnapshot() {
     unplayed: joined && state.endsAt > 0 && state.turnCount === 0 && state.picksMade === 0,
     costKept: state.endsAt > 0 && !client.takeAt,
     waitsForCreator: unstarted && seat === 1,
+    kept: !joined && !!client.kept,
     askStart: unstarted && seat === 0 && waited > ASK_START_SECONDS,
     rematch: {
       can: client.canRematch,
@@ -342,7 +371,7 @@ function snapshot() {
     feeShare: FEE_SHARE,
     payout: client.payout,
     invite: client.match && !client.state?.vsBot
-      ? `${location.origin}${location.pathname}?match=${client.match.toBase58()}`
+      ? `${location.origin}${location.pathname}?match=${client.match.toBase58()}${client.guestKey ? KEY_TAG + writeKey(client.guestKey) : ""}`
       : "",
     match: matchSnapshot(),
   });

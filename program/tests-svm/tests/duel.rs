@@ -246,26 +246,29 @@ impl Duel {
 
     /// The match of seat 0 with this id, staked by `signer`'s session.
     fn create(&mut self, signer: usize, id: u64) -> Sent {
-        self.create_as(signer, id, 0)
+        self.create_full(signer, id, STAKE)
     }
 
-    fn create_as(&mut self, signer: usize, id: u64, vs_bot: u8) -> Sent {
-        self.create_full(signer, id, vs_bot, STAKE)
-    }
-
-    fn create_full(&mut self, signer: usize, id: u64, vs_bot: u8, stake: u64) -> Sent {
-        self.create_raw(signer, 0, id, vs_bot, stake)
+    fn create_full(&mut self, signer: usize, id: u64, stake: u64) -> Sent {
+        self.create_raw(signer, 0, id, stake, Address::default())
     }
 
     /// A match of seat `owner`, staked by the session of seat `signer`.
-    fn create_raw(&mut self, signer: usize, owner: usize, id: u64, vs_bot: u8, stake: u64) -> Sent {
+    fn create_raw(
+        &mut self,
+        signer: usize,
+        owner: usize,
+        id: u64,
+        stake: u64,
+        guest: Address,
+    ) -> Sent {
         let purse = self.seats[owner].purse;
         let game = self.game_of(owner, id);
         let vault = Address::find_program_address(&[b"vault", game.as_ref()], &self.program).0;
         let data = [
             &id.to_le_bytes()[..],
             &stake.to_le_bytes(),
-            &[vs_bot],
+            guest.as_ref(),
         ]
         .concat();
         let accounts = vec![
@@ -286,7 +289,7 @@ impl Duel {
 
     /// A second creator: seat 1 opens a match of its own.
     fn rival(&mut self, id: u64, stake: u64) -> Address {
-        self.create_raw(1, 1, id, 0, stake).unwrap();
+        self.create_raw(1, 1, id, stake, Address::default()).unwrap();
         self.game_of(1, id)
     }
 
@@ -297,7 +300,39 @@ impl Duel {
             AccountMeta::new(self.game, false),
             AccountMeta::new(self.vault, false),
         ];
-        self.session_send(1, JOIN, &[], accounts)
+        self.session_send(1, JOIN, &STAKE.to_le_bytes(), accounts)
+    }
+
+    /// Seat 0's match with its second seat kept for `guest`. Later calls act on it.
+    fn keep_seat(&mut self, id: u64, guest: Address) {
+        self.create_raw(0, 0, id, STAKE, guest).unwrap();
+        self.game = self.game_of(0, id);
+        self.vault = Address::find_program_address(&[b"vault", self.game.as_ref()], &self.program).0;
+    }
+
+    /// Seat 1 joins, naming `key` as the guest key. Signed by it or not.
+    fn join_with(&mut self, stake: u64, key: &Keypair, signed: bool) -> Sent {
+        let session = self.seats[1].session.insecure_clone();
+        let instruction = Instruction {
+            program_id: self.program,
+            accounts: vec![
+                AccountMeta::new(session.pubkey(), true),
+                AccountMeta::new(self.seats[1].purse, false),
+                AccountMeta::new(self.game, false),
+                AccountMeta::new(self.vault, false),
+                AccountMeta::new_readonly(key.pubkey(), signed),
+            ],
+            data: [&JOIN.to_le_bytes()[..], &stake.to_le_bytes()].concat(),
+        };
+        let message = Message::new(&[instruction], Some(&session.pubkey()));
+        let blockhash = self.svm.latest_blockhash_for(Base);
+        let mut tx = Transaction::new_unsigned(message);
+        if signed {
+            tx.sign(&[&session, key], blockhash);
+        } else {
+            tx.sign(&[&session], blockhash);
+        }
+        self.deliver(Base, tx)
     }
 
     fn session_send(
@@ -360,6 +395,10 @@ impl Duel {
         };
         let message = Message::new(&[instruction], Some(&signer.pubkey()));
         let tx = Transaction::new(&[signer], message, self.svm.latest_blockhash_for(target));
+        self.deliver(target, tx)
+    }
+
+    fn deliver(&mut self, target: TransactionTarget, tx: Transaction) -> Sent {
         let result = self.svm.send_transaction_to(target, tx);
         self.svm.expire_blockhash_for(target);
         result
@@ -912,17 +951,6 @@ fn play_to_the_payout() {
 }
 
 #[test]
-fn a_bot_match_cannot_be_staked() {
-    let mut duel = Duel::new();
-    let before = duel.balances();
-
-    let error = duel.create_as(0, 2, 1).unwrap_err();
-
-    assert!(error.contains("Custom(10)"), "{error}");
-    assert_eq!(duel.balances(), before);
-}
-
-#[test]
 fn a_win_pays_the_house_both_match_costs() {
     let mut duel = Duel::open();
     let house = duel.balance(&duel.house);
@@ -978,7 +1006,7 @@ fn only_the_authority_takes_fees_out_and_never_below_rent() {
 fn a_stake_below_the_minimum_is_refused() {
     let mut duel = Duel::new();
 
-    let error = duel.create_full(0, 2, 0, STAKE - 1).unwrap_err();
+    let error = duel.create_full(0, 2, STAKE - 1).unwrap_err();
 
     assert!(error.contains("Custom(3)"), "{error}");
 }
@@ -1968,7 +1996,7 @@ fn a_match_cannot_use_the_queue_of_another_stake() {
 #[test]
 fn a_stake_that_is_not_a_tier_gets_no_queue() {
     let mut duel = Duel::new();
-    duel.create_full(0, 2, 0, NOT_A_TIER).unwrap();
+    duel.create_full(0, 2, NOT_A_TIER).unwrap();
     let odd = duel.game_of(0, 2);
     let queue = duel.queue_of(NOT_A_TIER);
     let house = duel.balance(&duel.house);
@@ -2106,4 +2134,112 @@ fn an_invited_match_never_started_is_a_draw_with_both_stakes_back() {
     assert!(duel.timeout().unwrap_err().contains("Custom(4)"));
 
     duel.assert_draw_after(1);
+}
+
+#[test]
+fn a_seat_kept_for_a_purse_takes_nobody_else() {
+    let mut duel = Duel::new();
+    duel.keep_seat(2, Address::new_unique());
+    let before = duel.balances();
+
+    let error = duel.join().unwrap_err();
+
+    assert!(error.contains("Custom(14)"), "{error}");
+    assert_eq!(duel.balances(), before);
+
+    let purse = duel.seats[1].purse;
+    duel.keep_seat(3, purse);
+    duel.join().unwrap();
+}
+
+#[test]
+fn an_invite_key_opens_the_seat_only_with_its_signature() {
+    let mut duel = Duel::new();
+    let key = Keypair::new();
+    duel.keep_seat(2, key.pubkey());
+
+    let nothing = duel.join().unwrap_err();
+    let unsigned = duel.join_with(STAKE, &key, false).unwrap_err();
+    let other = duel.join_with(STAKE, &Keypair::new(), true).unwrap_err();
+    for error in [nothing, unsigned, other] {
+        assert!(error.contains("Custom(14)"), "{error}");
+    }
+
+    duel.join_with(STAKE, &key, true).unwrap();
+}
+
+#[test]
+fn a_kept_seat_plays_and_pays_like_any_other() {
+    let mut duel = Duel::new();
+    let key = Keypair::new();
+    duel.keep_seat(2, key.pubkey());
+    duel.join_with(STAKE, &key, true).unwrap();
+    let validator = duel.svm.validator_identity();
+    duel.delegate(validator).unwrap();
+    let before = duel.balances();
+
+    duel.play();
+    duel.pass(3);
+
+    duel.assert_paid_out(before);
+}
+
+#[test]
+fn an_invite_key_cannot_do_anything_but_open_the_seat() {
+    let mut duel = Duel::new();
+    let key = Keypair::new();
+    duel.svm.airdrop(&key.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    duel.keep_seat(2, key.pubkey());
+
+    let accounts = [vec![AccountMeta::new(key.pubkey(), true)], duel.payout_accounts()].concat();
+    let error = duel.send(Base, &key, CANCEL, &[], accounts.clone()).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+
+    // Nor after someone sat down: the seat's session is the player's by then.
+    duel.join_with(STAKE, &key, true).unwrap();
+    let error = duel.send(Base, &key, CANCEL, &[], accounts).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+    let validator = duel.svm.validator_identity();
+    let mut accounts = duel.delegate_accounts(validator);
+    accounts[0].pubkey = key.pubkey();
+    let error = duel.send(Base, &key, DELEGATE, &[], accounts).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+}
+
+#[test]
+fn a_kept_match_nobody_joined_is_refunded_in_full() {
+    let mut duel = Duel::new();
+    let purse = duel.seats[0].purse;
+    let before = duel.balance(&purse);
+    duel.keep_seat(2, Keypair::new().pubkey());
+
+    duel.cancel_alone();
+
+    assert_eq!(duel.balance(&purse), before);
+}
+
+#[test]
+fn a_joiner_pays_only_the_stake_they_agreed_to() {
+    let mut duel = Duel::new();
+    let key = Keypair::new();
+    let before = duel.balance(&duel.seats[1].purse);
+
+    let error = duel.join_with(STAKE * 2, &key, true).unwrap_err();
+    assert!(error.contains("Custom(15)"), "{error}");
+    let error = duel.join_with(STAKE - 1, &key, true).unwrap_err();
+    assert!(error.contains("Custom(15)"), "{error}");
+    assert_eq!(duel.balance(&duel.seats[1].purse), before);
+
+    duel.join_with(STAKE, &key, true).unwrap();
+}
+
+#[test]
+fn a_kept_match_stays_out_of_the_queue() {
+    let mut duel = Duel::new();
+    duel.keep_seat(2, Keypair::new().pubkey());
+    let game = duel.game;
+
+    let error = duel.enqueue(0, game).unwrap_err();
+
+    assert!(error.contains("Custom(0)"), "{error}");
 }

@@ -59,7 +59,7 @@ pub fn process_instruction(
 
     match u64::from_le_bytes(*head) {
         x if x == Ix::Create as u64 => create(program_id, accounts, payload),
-        x if x == Ix::Join as u64 => join(program_id, accounts),
+        x if x == Ix::Join as u64 => join(program_id, accounts, payload),
         x if x == Ix::Cancel as u64 => cancel(program_id, accounts),
         x if x == Ix::Delegate as u64 => delegate(program_id, accounts),
         x if x == Ix::Start as u64 => start(program_id, accounts),

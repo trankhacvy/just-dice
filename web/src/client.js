@@ -1,5 +1,5 @@
 // Plays matches: sends the instructions and follows the account across both chains.
-import { Connection, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, Transaction } from "@solana/web3.js";
+import { Connection, Keypair, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import * as program from "./protocol.js";
 import { Ix, Phase, QUEUE_FRESH_SECONDS, WAITING } from "./protocol.js";
@@ -36,12 +36,14 @@ const CLOCK_TIME_AT = 32;
 /** What keepWaiting says when our match no longer holds its place in the queue. */
 export const DISPLACED = "displaced";
 
+const KEPT = "This seat is kept for someone else";
+
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
   "Stake must be 0.05 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
-  "Unknown validator", "Unknown oracle", "Too late", "Bot matches are practice only",
+  "Unknown validator", "Unknown oracle", "Too late", "",
   "Your session ran out. Approve again", "Your session budget is used up. Approve again",
-  "Another player already waits there",
+  "Another player already waits there", KEPT, "The stake changed. Look again",
 ];
 
 /** The session pays network fees. */
@@ -184,6 +186,8 @@ export class Client {
     this.rematching = null;
     this.offered = false;
     this.unanswered = false;
+    /** The key of an invite link: it opens the seat of the match we look at. */
+    this.guestKey = null;
     this.changedAt = Date.now();
   }
 
@@ -309,11 +313,14 @@ export class Client {
     return state.players.findIndex((player) => player.wallet.equals(this.purse));
   }
 
-  async send(connection, instructions, sign) {
+  /** `others` are keys that sign besides the payer. */
+  async send(connection, instructions, sign, others = []) {
     const transaction = new Transaction().add(...instructions);
     transaction.feePayer = sign.publicKey;
     transaction.recentBlockhash = (await connection.getLatestBlockhash()).blockhash;
-    const raw = (await sign.sign(transaction)).serialize();
+    const signed = await sign.sign(transaction);
+    if (others.length) signed.partialSign(...others);
+    const raw = signed.serialize();
 
     // Polls for the status: websocket confirmation expires on transactions that landed.
     const start = Date.now();
@@ -360,21 +367,32 @@ export class Client {
     throw new Error(`Timed out: ${label}`);
   }
 
+  /** A match for a friend: only who has the link, with its key, can join. */
   create(stake) {
-    return this.place(stake);
+    return this.place(stake, { guestKey: Keypair.generate() });
+  }
+
+  /** Whether the empty seat waits for someone else. */
+  get kept() {
+    const guest = this.state?.guest;
+    if (!guest || guest.equals(this.purse)) return false;
+
+    return !this.guestKey?.publicKey.equals(guest);
   }
 
   /**
    * Stakes on a new match. `before` and `after` make instructions for its address, in the
-   * same transaction. The id is when it was made, unless both players must know it.
+   * same transaction. The id is when it was made, unless both players must know it. The
+   * second seat is kept for the rival of a rematch, or for whoever holds `guestKey`.
    */
-  async place(stake, { id, rematch = null, before = () => [], after = () => [] } = {}) {
+  async place(stake, { id, rematch = null, guestKey = null, before = () => [], after = () => [] } = {}) {
     await this.syncClock();
     const matchId = id ?? Math.round(this.now() * 1000);
     const session = this.session.publicKey;
     const match = program.matchAddress(this.purse, matchId);
+    const guest = rematch?.rival ?? guestKey?.publicKey;
     const instructions = [
-      ...before(match), program.create(session, this.purse, match, matchId, stake), ...after(match),
+      ...before(match), program.create(session, this.purse, match, matchId, stake, guest), ...after(match),
     ];
     await this.settleLast();
 
@@ -382,6 +400,7 @@ export class Client {
     this.forget();
     this.follow(match);
     this.rematching = rematch;
+    this.guestKey = guestKey;
     this.placed();
     try {
       await this.onBase(...instructions);
@@ -549,7 +568,7 @@ export class Client {
   async rivalOffer({ rival, id, stake }) {
     const address = program.matchAddress(rival, id);
     const state = await this.waiting(address);
-    if (state?.stake !== stake) return null;
+    if (state?.stake !== stake || !state.guest?.equals(this.purse)) return null;
 
     // An older one was left behind by a page that closed. Nobody would start that match.
     const madeAt = state.deadline - program.LOBBY_SECONDS;
@@ -689,13 +708,18 @@ export class Client {
 
   async join(validator) {
     await this.settleLast();
+    if (this.kept) throw new Error(KEPT);
+
     const session = this.session.publicKey;
+    // A key that is not for this seat has no business in the transaction.
+    const { stake, guest } = this.state;
+    const key = guest && this.guestKey?.publicKey.equals(guest) ? this.guestKey : null;
     this.placed();
     try {
-      await this.onBase(
-        program.join(session, this.purse, this.match),
+      await this.send(this.base, [
+        program.join(session, this.purse, this.match, stake, key?.publicKey),
         program.delegate(session, this.match, validator),
-      );
+      ], this.signer, key ? [key] : []);
     } catch (failure) {
       if (!failure.refused) throw failure;
 

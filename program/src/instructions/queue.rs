@@ -21,9 +21,13 @@ const ADDRESS_LEN: usize = 32;
 /// The waiting match, then when it was last queued (unix seconds, u64).
 const QUEUE_LEN: usize = ADDRESS_LEN + 8;
 
-/// Whether a match still waits for an opponent.
+/// Whether a match still waits for an opponent, and for anyone: a kept seat is no use in
+/// the queue.
 fn is_waiting(game: &Game, meta: &Meta) -> bool {
-    game.phase == Phase::Lobby && !meta.has_both_players() && !meta.settled
+    game.phase == Phase::Lobby
+        && !meta.has_both_players()
+        && meta.guest().is_none()
+        && !meta.settled
 }
 
 /// A match the queue names may be closed, joined, cancelled or delegated by now.

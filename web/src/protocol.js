@@ -116,12 +116,12 @@ export const sessionOf = (data) => {
 export const withdraw = (owner, lamports) =>
   build(Ix.WITHDRAW, [meta(owner, true, true), meta(purseAddress(owner), true)], u64(lamports));
 
-/** The last byte asks for a bot match, which the program refuses. */
-export const create = (session, purse, match, matchId, stake) =>
+/** `guest` is who the second seat is kept for: a purse, or the key of an invite link. */
+export const create = (session, purse, match, matchId, stake, guest = PublicKey.default) =>
   build(Ix.CREATE, [
     meta(session, true, true), meta(purse, true), meta(match, true),
     meta(vaultAddress(match), true), meta(HOUSE, true), meta(SystemProgram.programId),
-  ], u64(matchId), u64(stake), [0]);
+  ], u64(matchId), u64(stake), guest.toBuffer());
 
 /**
  * Puts a waiting match in the queue of its stake. `queuedMatch` is the match the queue
@@ -133,11 +133,12 @@ export const enqueue = (session, match, stake, queuedMatch) =>
     meta(queuedMatch), meta(HOUSE, true), meta(SystemProgram.programId),
   ]);
 
-export const join = (session, purse, match) =>
+/** `stake` is what the player agreed to. `guest` signs too when the seat is kept for a link's key. */
+export const join = (session, purse, match, stake, guest) =>
   build(Ix.JOIN, [
     meta(session, true, true), meta(purse, true), meta(match, true),
-    meta(vaultAddress(match), true),
-  ]);
+    meta(vaultAddress(match), true), ...(guest ? [meta(guest, false, true)] : []),
+  ], u64(stake));
 
 export function delegate(wallet, match, validator = VALIDATOR) {
   const bytes = match.toBuffer();
@@ -258,6 +259,13 @@ function decodePlayer(data, at) {
   };
 }
 
+/** Who the empty second seat is kept for, or null. It is in the session of that seat until someone sits. */
+function guestOf(data) {
+  const seat = PLAYER_AT[1];
+  const [wallet, guest] = [0, 32].map((at) => new PublicKey(data.subarray(seat + at, seat + at + 32)));
+  return wallet.equals(PublicKey.default) && !guest.equals(PublicKey.default) ? guest : null;
+}
+
 export function decode(data) {
   if (data.length !== MATCH_LEN) throw new Error("not a match account");
   const steps = [];
@@ -281,6 +289,7 @@ export function decode(data) {
     stake: Number(data.readBigUInt64LE(38)),
     deadline: Number(data.readBigUInt64LE(46)),
     endsAt: Number(data.readBigUInt64LE(ENDS_AT)),
+    guest: guestOf(data),
     players: PLAYER_AT.map((at) => decodePlayer(data, at)),
   };
 }

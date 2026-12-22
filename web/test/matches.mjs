@@ -2,7 +2,7 @@ import { Keypair, PublicKey } from "@solana/web3.js";
 import assert from "node:assert";
 const { Client, MEET, EXPIRE } = await import("../src/client.js");
 const p = await import("../src/protocol.js");
-// Rematches between two real clients, on a chain made of one Map. No network.
+// Rematches and invites between two real clients, on a chain made of one Map. No network.
 // A tiny chain: address -> match state, shared by both clients
 const world = new Map();
 let clock = 1000;
@@ -19,7 +19,13 @@ const encode = (s) => {
   data.writeBigUInt64LE(BigInt(s.deadline ?? 0), 46);
   s.players[0].wallet.toBuffer().copy(data, 58);
   s.players[1].wallet.toBuffer().copy(data, 144);
+  s.guest?.toBuffer().copy(data, 176);
   return data;
+};
+/** Who a `create` keeps the second seat for. */
+const guestIn = (data) => {
+  const guest = new PublicKey(data.subarray(24, 56));
+  return guest.equals(none) ? null : guest;
 };
 /** A second tab: the same purse and result, another page. */
 const tabOf = (c) => {
@@ -68,6 +74,7 @@ const mk = () => {
   };
   c.lose = false;
   const spend = (n) => stakes.set(c, (stakes.get(c) ?? 0) + n);
+  c.send = (_, ix) => c.onBase(...ix);
   c.onBase = async (...ix) => {
     for (const i of ix) {
       const op = Number(i.data.readBigUInt64LE(0));
@@ -95,6 +102,7 @@ const mk = () => {
           turnCount: 0,
           picksMade: 0,
           endsAt: 0,
+          guest: guestIn(i.data),
           players: [{ wallet: c.purse }, { wallet: none }],
         });
         spend(1);
@@ -102,6 +110,10 @@ const mk = () => {
       if (op === 1) {
         const s = world.get(at(2).toBase58());
         if (!s || s.joined || s.settled) throw refuse(0);
+        if (Number(i.data.readBigUInt64LE(8)) !== s.stake) throw refuse(15);
+        const signed = i.keys.slice(4).some((key) => key.isSigner && key.pubkey.equals(s.guest ?? none));
+        if (s.guest && !s.guest.equals(c.purse) && !signed) throw refuse(14);
+        s.guest = null;
         s.joined = true;
         s.players[1] = { wallet: c.purse };
         spend(1);
@@ -199,6 +211,7 @@ world.set(p.matchAddress(b.purse, 778).toBase58(), {
   settled: false,
   joined: false,
   deadline: clock + 900,
+  guest: a.purse,
   stake: 1e8,
   matchId: 778,
   turnCount: 0,
@@ -334,10 +347,36 @@ await b.rematch();
   await assert.rejects(a.rematch(), /Your rival left/);
   assert.equal(stakes.get(a) ?? 0, 0);
 }
+// a stranger cannot take the seat of a rematch, and an offer kept for someone else is not ours
+[a, b] = game();
+await b.rematch();
+{
+  const stranger = mk();
+  await stranger.open(b.match);
+  assert.equal(stranger.kept, true);
+  await assert.rejects(stranger.join(), /kept for someone else/);
+  world.get(b.match.toBase58()).guest = stranger.purse;
+  await a.tendRematch();
+  assert.equal(a.offered, false);
+}
+// an invite: the link's key opens the seat, and nothing else does
+[a, b] = game();
+{
+  a.forget();
+  await a.create(5e7);
+  assert.ok(a.guestKey && !a.kept);
+  await b.open(a.match);
+  await assert.rejects(b.join(), /kept for someone else/);
+  b.guestKey = Keypair.generate();
+  await assert.rejects(b.join(), /kept for someone else/);
+  b.guestKey = a.guestKey;
+  await b.join();
+  assert.ok(world.get(a.match.toBase58()).joined);
+}
 // not after a match that never started
 [a, b] = game();
 a.state.turnCount = 0;
 a.state.picksMade = 0;
 await assert.rejects(a.rematch(), /no rematch/);
-console.log("rematch: all cases pass");
+console.log("matches: all cases pass");
 process.exit(0);
