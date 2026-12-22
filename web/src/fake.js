@@ -29,6 +29,7 @@ const anyone = () => Keypair.generate().publicKey;
 export class FakeClient {
   constructor(params) {
     this.broke = params.has("broke");
+    this.joinMs = Number(params.get("join") ?? JOIN_MS);
     this.maxHp = Number(params.get("hp") ?? MAX_HP);
     this.invited = params.has("invite");
     this.pockets = new Map();
@@ -124,6 +125,12 @@ export class FakeClient {
     this.fresh(this.purse, PublicKey.default, stake, vsBot);
   }
 
+  /** Waits in the queue for a stranger. ?join=<ms> says how long until one comes. */
+  async find(stake) {
+    await this.create(stake, false);
+    this.state.queuedAt = Date.now();
+  }
+
   async join() {
     await pause(TX_MS);
     this.lamports -= this.state.stake;
@@ -149,7 +156,7 @@ export class FakeClient {
     }
     const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
-    if (!joined && this.seat === 0 && waited > JOIN_MS) {
+    if (!joined && this.seat === 0 && waited > this.joinMs) {
       state.players[1].wallet = anyone();
       this.delegated = true;
       this.changed = Date.now();

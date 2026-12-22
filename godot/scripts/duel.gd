@@ -11,6 +11,8 @@ const BOT_DELAY := 0.9
 ## Nhãn busy của window.duel khi đang vào trận.
 const ENTERING := ["Staking", "Joining"]
 const STUCK_SECONDS := 15.0
+## How long the queue stays empty before the screen says so.
+const QUIET_SECONDS := 60
 const STAKES := [0.05, 0.1]
 ## Thứ tự draft: A B B A A B, tính từ người chọn trước.
 const SNAKE := [0, 1, 1, 0, 0, 1]
@@ -173,6 +175,8 @@ func _apply() -> void:
 	elif snap.busy in ENTERING or state.joined and phase < Phase.DRAFT:
 		# Khoá cố định để xúc xắc không bị dựng lại giữa chừng.
 		_show("starting", "stuck" if _waiting > STUCK_SECONDS else "", _draw_starting)
+	elif state.queued and not state.joined:
+		_show("finding", "%s|%s|%s" % [state.queuedSeconds >= QUIET_SECONDS, _copied, snap.busy], _draw_finding)
 	elif not state.joined:
 		_show("invited" if int(state.seat) < 0 else "waiting", key,
 			_draw_invited if int(state.seat) < 0 else _draw_waiting)
@@ -331,34 +335,64 @@ func _draw_home() -> void:
 	DuelUi.label(chip, "LOG IN" if _guest() else "%.3f" % snap.wallet.sol, Rect2(80, 8, 132, 68), 36, DuelUi.CREAM)
 	DuelAccount.badge(_screen, Vector2(24, 50))
 
-	_monster(Vector2(360, 760), 0.95)
-	DuelUi.label(_screen, "DICE DUEL", Rect2(0, 160, 720, 130), 124, DuelUi.GOLD)
+	_monster(Vector2(360, 720), 0.88)
+	DuelUi.label(_screen, "DICE DUEL", Rect2(0, 150, 720, 130), 124, DuelUi.GOLD)
 
 	# Chips are 180 wide with a 24 gap, centred on the 720 wide screen.
 	var left := (720 - (STAKES.size() * 180 + (STAKES.size() - 1) * 24)) / 2
 	for i in STAKES.size():
 		var amount: float = STAKES[i]
 		var on := is_equal_approx(amount, stake)
-		var rect := Rect2(left + i * 204, 986, 180, 88)
-		var option := DuelUi.button(_screen, load("res://assets/ui/shop/frame-price.png"), rect, "", 10,
-			func(): stake = amount)
+		var option := DuelUi.button(_screen, load("res://assets/ui/shop/frame-price.png"),
+			Rect2(left + i * 204, 766, 180, 88), "", 10, func(): stake = amount)
 		option.modulate = Color.WHITE if on else Color(0.5, 0.45, 0.45)
 		DuelUi.picture(option, load("res://assets/ui/icon-coin.png"), Rect2(24, 22, 42, 44),
 			TextureRect.STRETCH_KEEP_ASPECT_CENTERED)
 		DuelUi.label(option, str(amount), Rect2(66, 8, 100, 68), 38, DuelUi.GOLD if on else DuelUi.DIM)
 
-	# Practice is free and offline, so it never asks for a wallet.
-	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 790, 460, 164), "PRACTICE", 66,
-		func(): _run("practice"))
-	var short := _guest() or _poor(stake)
-	var challenge := func():
-		if short:
-			_open_sheet(Sheet.WALLET)
-			return
-		_run("challenge", [stake])
-	DuelUi.button(_screen, load("res://assets/ui/shop/button-blue.png"), Rect2(170, 1110, 380, 112),
-		"CHALLENGE A FRIEND", 36, challenge, snap.busy != "")
-	DuelUi.label(_screen, "Winner pays %d%% of the pot. Match cost %s SOL each" % [roundi(snap.feeShare * 100), snap.matchCost], Rect2(0, 1232, 720, 36), 26, DuelUi.DIM)
+	# A guest has nothing to stake, so practice comes first. After login, playing a stranger does.
+	var red := load("res://assets/ui/button-roll.png")
+	var blue := load("res://assets/ui/shop/button-blue.png")
+	var practise := func(): _run("practice")
+	var find := func(): _stake_on("find")
+	var main := Rect2(130, 884, 460, 164)
+	var side := Rect2(40, 1076, 310, 112)
+	if _guest():
+		_action(_screen, red, main, "PRACTICE", 66, practise)
+		DuelUi.button(_screen, blue, side, "PLAY FOR SOL", 34, find, snap.busy != "")
+	else:
+		_action(_screen, red, main, "PLAY", 84, find)
+		DuelUi.button(_screen, blue, side, "PRACTICE", 34, practise, snap.busy != "")
+	DuelUi.button(_screen, blue, Rect2(370, 1076, 310, 112), "INVITE A FRIEND", 34,
+		func(): _stake_on("challenge"), snap.busy != "")
+	DuelUi.label(_screen, "Winner pays %d%% of the pot. Match cost %s SOL each" % [roundi(snap.feeShare * 100), snap.matchCost],
+		Rect2(0, 1210, 720, 36), 26, DuelUi.DIM)
+
+
+## Stakes on a match, or opens the wallet when the player cannot pay for one.
+func _stake_on(action: String) -> void:
+	if _guest() or _poor(stake):
+		_open_sheet(Sheet.WALLET)
+		return
+	_run(action, [stake])
+
+
+## In the queue. Past QUIET_SECONDS nobody else is around, so it offers an invite.
+func _draw_finding() -> void:
+	var state: Dictionary = snap.match
+	var quiet: bool = state.queuedSeconds >= QUIET_SECONDS
+	_monster(Vector2(360, 860), 0.95)
+	DuelUi.label(_screen, "Nobody is\nhere yet" if quiet else "Finding\na rival", Rect2(0, 130, 720, 190), 78, DuelUi.CREAM)
+	_coin_line(_screen, "%.2f pot" % (state.stake * 2), 336, 48, DuelUi.GOLD)
+	_status = DuelUi.label(_screen, "", Rect2(0, 900, 720, 50), 34, DuelUi.CREAM)
+	if quiet:
+		DuelUi.button(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 960, 460, 164),
+			"LINK COPIED" if _copied else "INVITE A FRIEND", 46, func():
+				_js("copy", snap.invite)
+				_copied = true)
+	else:
+		_loader(_screen, Vector2(360, 1010), 13)
+	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1140, 360, 90), func(): _run("cancel"))
 
 
 func _draw_waiting() -> void:
@@ -430,6 +464,10 @@ func _stake_coin(from: float, amount: float) -> void:
 
 ## Một dòng nói đang chờ gì. Cập nhật tại chỗ để đồng xu không bay lại.
 func _update_status() -> void:
+	if _screen_name == "finding" and is_instance_valid(_status) and snap.match != null:
+		var waited := int(snap.match.queuedSeconds)
+		_status.text = ("Still looking  %d:%02d" if waited >= QUIET_SECONDS else "%d:%02d") % [waited / 60, waited % 60]
+		return
 	if _screen_name != "starting" or not is_instance_valid(_status):
 		return
 	_status.text = "Placing stakes" if snap.busy in ENTERING else "Dealing faces"
