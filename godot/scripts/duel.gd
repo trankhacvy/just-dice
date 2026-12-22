@@ -479,7 +479,8 @@ func _draw_invited() -> void:
 
 	_monster(Vector2(360, 850), 0.9)
 	DuelUi.label(_screen, "You are\nchallenged!", Rect2(0, 110, 720, 210), 84, DuelUi.GOLD)
-	_coin_line(_screen, "Stake %.2f" % state.stake, 330, 48, DuelUi.CREAM)
+	# Every digit counts here: ACCEPT agrees to exactly this.
+	_coin_line(_screen, "Stake " + String.num(state.stake, 9), 330, 48, DuelUi.CREAM)
 	DuelUi.label(_screen, "+ %s match cost. %s" % [snap.matchCost, _fee_text()], Rect2(0, 396, 720, 40), 30, DuelUi.CREAM)
 	var green := load("res://assets/ui/shop/button-green.png")
 	if _poor(state.stake):
