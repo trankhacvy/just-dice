@@ -1,13 +1,13 @@
 // Staked matches on devnet, through the same client the web build uses. Nothing
 // here asks for a payout: the crank has to.
-// Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|held|rescue-open|rescue-finish]
+// Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|held|rematch|rematch-race|rematch-timeout|rescue-open|rescue-finish]
 // The queue of a stake is shared by everyone on devnet. A scenario that uses it leaves it dead.
 import "./steady-fetch.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
-import { Client } from "../src/client.js";
+import { Client, EXPIRE, MEET } from "../src/client.js";
 import * as program from "../src/protocol.js";
 import {
   FEE_SHARE, HOUSE, KEEP, MATCH_COST, PROGRAM, Phase, QUEUE_FRESH_SECONDS, TREASURY, decode,
@@ -33,6 +33,8 @@ const ABANDON_MS = 180_000;
 /** The creator has 60 seconds to start, then the joiner ends the match. Claim and payout follow. */
 const ABSENT_MS = 180_000;
 const ABSENT_POLL_MS = 2_000;
+/** Longer than a rematch waits for an answer. */
+const TEND_MS = 90_000;
 const RESULT = [null, "seat A wins", "seat B wins", "draw"];
 /** The local test validator: only a test build of the program accepts it, and nobody runs it on devnet. */
 const SILENT_VALIDATOR = new PublicKey("mAGicPQYBMvcYveUZA5F5UNNwyHvfYh5xkLS2Fr1mev");
@@ -146,13 +148,13 @@ async function paidByItself(match, timeout) {
 }
 
 /** Two players put matching stakes in and the second joins, so a match is ready to delegate. */
-async function seated() {
+async function seated(purse = STAKE) {
   const second = Keypair.generate();
-  await transfer(second.publicKey, RIVAL_FUNDS);
+  await transfer(second.publicKey, RIVAL_FUNDS + purse - STAKE);
   const rival = newClient(second);
   const creator = newClient();
-  await prepare(creator);
-  await prepare(rival);
+  await prepare(creator, purse);
+  await prepare(rival, purse);
   await creator.create(STAKE);
   await rival.open(creator.match.toBase58());
   return { creator, rival };
@@ -238,6 +240,49 @@ async function takeBack(label, match, before, direct) {
   console.log(label, JSON.stringify(result));
   rescuer.forget();
   return result;
+}
+
+/** Two players with money for two matches, after their first one was paid. Seat 0 comes first. */
+async function playedMatch() {
+  const { creator, rival } = await seated(2 * STAKE + MATCH_COST);
+  await rival.join();
+  await creator.until(() => creator.delegated, "rival joined");
+  await creator.start();
+  await play([creator, rival]);
+  await paidByItself(creator.match, WAIT_MS);
+  for (const player of [creator, rival]) {
+    await player.until(() => player.state.settled, "payout seen");
+    assert.equal(player.canRematch, true, "no rematch offered");
+  }
+  await pause(SETTLED_WAIT_MS);
+  return [creator, rival];
+}
+
+/** Does what the page does every few seconds, until `done` says so. */
+async function untilTend(player, done, problem) {
+  const start = Date.now();
+  while (Date.now() - start < TEND_MS) {
+    await player.refresh();
+    const step = await player.tendRematch();
+    if (done(step)) return;
+    await pause(ABSENT_POLL_MS);
+  }
+  throw new Error(problem);
+}
+
+/** Plays the second match to its payout. */
+async function playRematch(creator, rival) {
+  await creator.until(() => creator.delegated, "rematch joined");
+  assert.ok(creator.match.equals(rival.match), "two matches");
+  assert.deepEqual([creator.seat, rival.seat], [0, 1], "two different seats");
+  console.log("rematch", creator.match.toBase58());
+  const staked = await money([creator, rival]);
+  await creator.start();
+  await play([creator, rival]);
+  const { outcome } = await paidByItself(creator.match, WAIT_MS);
+  await pause(SETTLED_WAIT_MS);
+  await assertPaid(creator.match, [creator, rival], staked, outcome);
+  await closeAndCheck(creator, rival);
 }
 
 const scenarios = {
@@ -509,6 +554,46 @@ const scenarios = {
     await closeAndCheck(creator, joiner);
     creator.forget();
     joiner.forget();
+  },
+
+  /** One player asks for a rematch, the other accepts, and the second match is played and paid. */
+  async rematch() {
+    const [first, second] = await playedMatch();
+    await second.rematch();
+    await untilTend(first, () => first.offered, "the offer never showed");
+    await first.rematch();
+    await playRematch(second, first);
+  },
+
+  /** Both ask at the same moment. They still end up in one match, with one stake each. */
+  async "rematch-race"() {
+    const [first, second] = await playedMatch();
+    const before = await money([first, second]);
+    await Promise.all([first.rematch(), second.rematch()]);
+    assert.ok(!first.match.equals(second.match), "no race happened: run it again");
+
+    await untilTend(second, (step) => step === MEET, "the second offer never gave way");
+    await second.meetRival();
+    const after = await money([first, second]);
+    const paid = after.purses.map((lamports, i) => before.purses[i] - lamports);
+    assert.deepEqual(paid, [STAKE + MATCH_COST, STAKE + MATCH_COST], "one stake each");
+    await playRematch(first, second);
+  },
+
+  /** Nobody answers: the stake and the match cost come back, and the offer is closed. */
+  async "rematch-timeout"() {
+    const [first] = await playedMatch();
+    const before = await money([first]);
+    await first.rematch();
+    const { match } = first;
+    await untilTend(first, (step) => step === EXPIRE, "the offer never ran out");
+    await first.expireRematch();
+
+    const after = await money([first]);
+    assert.equal(after.purses[0], before.purses[0], "the purse");
+    assert.equal(after.treasury, before.treasury, "the treasury");
+    assert.equal(await client.base.getAccountInfo(match, "confirmed"), null, "the offer is still open");
+    console.log("nobody answered, everything came back");
   },
 
   async abandon() {

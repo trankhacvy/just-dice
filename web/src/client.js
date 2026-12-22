@@ -21,6 +21,11 @@ const FRESH_MARGIN_SECONDS = 10;
 const ENQUEUE_EVERY_SECONDS = 60;
 /** The creator starts before the deadline. Others wait this long past it, then end the match. */
 const START_GRACE_SECONDS = 5;
+/** How long a player waits for a rival to accept a rematch. */
+export const REMATCH_SECONDS = 60;
+/** What tendRematch asks for: join the rival, who offered too, or stop waiting. */
+export const MEET = "meet";
+export const EXPIRE = "expire";
 /** The program's errors for a match past its deadline, and for a queue that another player holds. */
 const TOO_LATE = 9;
 const QUEUE_TAKEN = 13;
@@ -176,6 +181,9 @@ export class Client {
     this.placedAt = 0;
     this.silentSince = 0;
     this.takeAt = 0;
+    this.rematching = null;
+    this.offered = false;
+    this.unanswered = false;
     this.changedAt = Date.now();
   }
 
@@ -353,16 +361,21 @@ export class Client {
   }
 
   create(stake) {
-    return this.place(stake, () => []);
+    return this.place(stake);
   }
 
-  /** Stakes on a new match, with the instructions `after` makes for its address in the same transaction. */
-  async place(stake, after) {
+  /**
+   * Stakes on a new match. `before` and `after` make instructions for its address, in the
+   * same transaction. The id is when it was made, unless both players must know it.
+   */
+  async place(stake, { id, before = () => [], after = () => [] } = {}) {
     await this.syncClock();
-    const matchId = Math.round(this.now() * 1000);
+    const matchId = id ?? Math.round(this.now() * 1000);
     const session = this.session.publicKey;
     const match = program.matchAddress(this.purse, matchId);
-    const instructions = [program.create(session, this.purse, match, matchId, stake), ...after(match)];
+    const instructions = [
+      ...before(match), program.create(session, this.purse, match, matchId, stake), ...after(match),
+    ];
     await this.settleLast();
 
     // Follow it before the stake leaves: a transaction we lose sight of may still land.
@@ -490,18 +503,122 @@ export class Client {
   async queueUp(stake, entry) {
     const session = this.session.publicKey;
     // The program wants the match the queue names now, or the new one when it names none.
-    await this.place(stake, (match) => [
-      program.enqueue(session, match, stake, entry?.match ?? match),
-    ]);
+    const after = (match) => [program.enqueue(session, match, stake, entry?.match ?? match)];
+    await this.place(stake, { after });
     this.enqueuedAt = this.now();
   }
 
-  /** Whether our own match waits in the queue with nobody in it. */
-  get alone() {
+  /** Whether our own match waits with nobody in it. */
+  get waitsAlone() {
     const state = this.state;
-    if (!state?.queued || this.delegated || state.phase !== Phase.LOBBY) return false;
+    if (!state || this.delegated || state.phase !== Phase.LOBBY) return false;
 
     return this.seat === 0 && state.players[1].wallet.equals(PublicKey.default);
+  }
+
+  /** Whether it waits in the queue. */
+  get alone() {
+    return this.waitsAlone && this.state.queued;
+  }
+
+  /** Whether the match we look at was played and paid, so both players may want another. */
+  get canRematch() {
+    const state = this.state;
+    if (!state?.settled || this.seat < 0 || state.players[1].wallet.equals(PublicKey.default)) return false;
+
+    return state.turnCount > 0 || state.picksMade > 0;
+  }
+
+  /** What both players know without talking: who the rival is, and the id of the next match. */
+  nextMatch() {
+    const { stake, matchId, players } = this.state;
+    return { stake, id: matchId + 1, seat: this.seat, rival: players[1 - this.seat].wallet, at: this.now() };
+  }
+
+  /** The rival's offer of a rematch. One at another stake is not what the button says. */
+  async rivalOffer({ rival, id, stake }) {
+    const address = program.matchAddress(rival, id);
+    const state = await this.waiting(address);
+    return state?.stake === stake ? address : null;
+  }
+
+  /** Plays the same rival at the same stake: joins their offer, or makes one. */
+  async rematch() {
+    if (!this.canRematch) throw new Error("This match has no rematch");
+
+    const next = this.nextMatch();
+    const old = this.match;
+    const offer = await this.rivalOffer(next);
+    // Its rent goes back to the house. Either player may do it, so losing the race is fine.
+    this.onBase(program.closeMatch(old)).catch(() => {});
+    if (offer) return this.joinOffer(offer);
+
+    const mine = await this.base.getAccountInfo(program.matchAddress(this.purse, next.id), "confirmed");
+    // An offer we took back earlier still holds the address until it is closed.
+    const before = (match) => (mine ? [program.closeMatch(match)] : []);
+    try {
+      await this.place(next.stake, { id: next.id, before });
+    } finally {
+      // Also when we lost sight of the stake: it may land, and then it waits as an offer.
+      if (this.match) this.rematching = next;
+    }
+  }
+
+  async joinOffer(offer) {
+    await this.open(offer);
+    try {
+      await this.join();
+    } catch (failure) {
+      if (!failure.refused) throw failure;
+
+      this.forget();
+      if (await this.waiting(offer)) throw failure;
+      throw new Error("Your rival left");
+    }
+  }
+
+  /**
+   * Looks after a rematch. On the result screen it notes whether the rival made an offer.
+   * While ours waits, it says MEET when both offered and ours is the one to give up, or
+   * EXPIRE when nobody answered.
+   */
+  async tendRematch() {
+    if (this.canRematch) {
+      this.offered = !!(await this.rivalOffer(this.nextMatch()));
+      return "";
+    }
+    const next = this.rematching;
+    if (!next || !this.waitsAlone) return "";
+    if (next.seat === 1 && (await this.rivalOffer(next))) return MEET;
+    return this.now() - next.at > REMATCH_SECONDS ? EXPIRE : "";
+  }
+
+  /** Takes our offer back. False when the rival was faster and the match is on. */
+  async takeBack() {
+    await this.refresh();
+    if (!this.waitsAlone) return false;
+
+    await this.cancel();
+    return !!this.state?.settled;
+  }
+
+  /** Both players offered. The one who sat second gives up their own offer and joins the other. */
+  async meetRival() {
+    const next = this.rematching;
+    if (!(await this.takeBack())) return;
+
+    await this.closeMatch().catch(() => {});
+    const offer = await this.rivalOffer(next);
+    if (offer) return this.joinOffer(offer);
+    this.unanswered = true;
+  }
+
+  /** Nobody answered: the stake and the match cost come back. */
+  async expireRematch() {
+    if (!(await this.takeBack())) return;
+
+    this.unanswered = true;
+    await this.closeMatch().catch(() => {});
   }
 
   /**

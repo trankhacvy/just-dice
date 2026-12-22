@@ -10,6 +10,7 @@ const WANTED = [1, 2, 5, 4, 3, 6];
 const MAX_HP = 60;
 const MAX_TURNS = 30;
 const TURN_SECONDS = 60;
+const REMATCH_SECONDS = 60;
 const TX_MS = 1500;
 const VRF_MS = 300;
 const RIVAL_MS = 1100;
@@ -29,6 +30,7 @@ const anyone = () => Keypair.generate().publicKey;
 export class FakeClient {
   constructor(params) {
     this.broke = params.has("broke");
+    this.offers = params.has("offer");
     this.joinMs = Number(params.get("join") ?? JOIN_MS);
     this.maxHp = Number(params.get("hp") ?? MAX_HP);
     this.invited = params.has("invite");
@@ -50,6 +52,9 @@ export class FakeClient {
     this.delegated = false;
     this.vrfMs = 0;
     this.payout = "";
+    this.rematching = null;
+    this.offered = false;
+    this.unanswered = false;
     this.changed = Date.now();
   }
 
@@ -102,6 +107,7 @@ export class FakeClient {
   }
 
   fresh(creator, joiner, stake, vsBot) {
+    this.forget();
     this.match = anyone();
     this.delegated = vsBot;
     this.state = {
@@ -142,6 +148,35 @@ export class FakeClient {
   }
 
   async settleLast() {}
+
+  get canRematch() {
+    return this.state?.settled && !this.state.vsBot && this.state.turnCount > 0;
+  }
+
+  /** The rival of the last match comes back after ?join=<ms>. ?offer makes the rival ask first. */
+  async rematch() {
+    const { stake, players } = this.state;
+    const rival = players[1 - this.seat].wallet;
+    if (this.offered) {
+      await pause(TX_MS);
+      this.lamports -= stake;
+      this.fresh(rival, this.purse, stake, false);
+      return this.seated();
+    }
+    await this.create(stake, false);
+    this.rematching = { at: this.now(), rival };
+  }
+
+  async tendRematch() {
+    if (this.canRematch) this.offered = this.offers;
+    const open = this.state.phase === Phase.LOBBY && this.state.players[1].wallet.equals(PublicKey.default);
+    return this.rematching && open && this.now() - this.rematching.at > REMATCH_SECONDS ? "expire" : "";
+  }
+
+  async expireRematch() {
+    await this.cancel();
+    this.unanswered = true;
+  }
 
   async keepWaiting() {
     return "";
