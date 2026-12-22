@@ -39,7 +39,7 @@ The player trusts the rollup validator to run the program honestly. The program 
 
 | Account | Seeds | Today | v2 |
 | --- | --- | --- | --- |
-| Match | `match`, creator purse, match id | 238 bytes, `ends_at` last, delegated while playing. Byte 27 is `queued`: 1 when the match went through the queue | closed after payout |
+| Match | `match`, creator purse, match id | 238 bytes, `ends_at` last, delegated while playing. Byte 27 is `queued`: 1 when the match went through the queue. While the second seat is empty, its session names the guest the seat is kept for, or is zero | closed after payout |
 | Vault | `vault`, match | both stakes, never delegated | stakes and both match costs |
 | House | `house` | pays match rent and delegation, funds the bot | pays match rent and delegation, gets match costs |
 | Purse | `purse`, owner | 32 bytes: session key | session key, expiry, stake cap |
@@ -53,7 +53,7 @@ The player trusts the rollup validator to run the program honestly. The program 
 | --- | --- | --- | --- | --- |
 | `fund` | Solana | owner | sets session | adds expiry and cap |
 | `withdraw` | Solana | owner | purse to owner | same |
-| `create`, `join` | Solana | session | stake from purse | plus match cost |
+| `create`, `join` | Solana | session, and the guest key on `join` when the seat is kept for one | stake from purse | plus match cost. `create` may keep the second seat for a guest. `join` names the stake the player agreed to |
 | `enqueue` (20) | Solana | creator session | | puts the creator's waiting match in the queue of its stake, or refreshes its own entry. Moves no player money |
 | `cancel` | Solana | creator, or anyone when late | refunds | same. The queue is not cleared: an entry whose match no longer waits counts as empty |
 | `delegate` | Solana | player | house pays, through our own CPI, and sets `ends_at` | same, and sets the start deadline: 60 seconds for a queued match, 300 for an invited one |
@@ -179,6 +179,16 @@ No server. One queue account per stake tier (0.05 and 0.1 SOL). The queue only n
 9. A hidden page does not refresh its entry, because it cannot start a match.
 
 Only a creator's own session may enqueue, and only a stake in the tier list gets a queue, so nobody can make the house pay rent for endless queues. A tier queue is one write lock. It is far above what we expect. #25 measures it.
+
+## Kept seats
+
+`create` takes a guest address, and only that guest can `join`.
+
+- **Rematch:** the guest is the rival's purse.
+- **Invite link:** the guest is a key made for that link. The link carries its secret after the `#`, which browsers do not send to servers, and the joiner's client signs `join` with it. Whoever has the link can take the seat, once.
+- **Matchmaking:** no guest, so anyone can join. `enqueue` refuses a match with a kept seat.
+
+The guest key opens the seat and nothing else. `join` also carries the stake the player saw, and fails if the match has another one.
 
 ## Session key
 

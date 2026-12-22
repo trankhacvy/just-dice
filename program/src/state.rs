@@ -79,8 +79,19 @@ impl Meta {
         self.wallets[1] != Address::default()
     }
 
+    /// Who the empty second seat is kept for. It lives in the session of that seat, which
+    /// has no other use until someone sits there.
+    pub fn guest(&self) -> Option<&Address> {
+        let guest = &self.sessions[1];
+        (!self.has_both_players() && guest != &Address::default()).then_some(guest)
+    }
+
     /// Whether `key` is this seat's wallet or session key.
     pub fn controls(&self, seat: Seat, key: &Address) -> bool {
+        // A guest key only opens the seat. It plays nothing.
+        if seat == Seat::B && !self.has_both_players() {
+            return false;
+        }
         let seat = seat as usize;
         &self.wallets[seat] == key || &self.sessions[seat] == key
     }

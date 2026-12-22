@@ -468,6 +468,15 @@ func _draw_waiting() -> void:
 
 func _draw_invited() -> void:
 	var state: Dictionary = snap.match
+	if state.kept:
+		_monster(Vector2(360, 850), 0.9)
+		DuelUi.label(_screen, "This seat\nis kept", Rect2(0, 110, 720, 210), 84, DuelUi.CREAM)
+		DuelUi.label(_screen, "It is for whoever has the full invite link.\nAsk your friend to send it again.",
+			Rect2(0, 340, 720, 100), 34, DuelUi.CREAM)
+		_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 920, 460, 164), "HOME", 72,
+			func(): _run("leave"))
+		return
+
 	_monster(Vector2(360, 850), 0.9)
 	DuelUi.label(_screen, "You are\nchallenged!", Rect2(0, 110, 720, 210), 84, DuelUi.GOLD)
 	_coin_line(_screen, "Stake %.2f" % state.stake, 330, 48, DuelUi.CREAM)
