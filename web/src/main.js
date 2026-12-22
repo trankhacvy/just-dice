@@ -1,7 +1,7 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import "./engine.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Client, DISPLACED, LANDING_MS } from "./client.js";
+import { Client, DISPLACED, LANDING_MS, SESSION_BUDGET, SESSION_SECONDS } from "./client.js";
 import { FakeClient } from "./fake.js";
 import {
   FEE_SHARE, INVITED_START_SECONDS, MATCH_COST, Phase, QUEUED_START_SECONDS, STALL_SECONDS, WAITING,
@@ -9,6 +9,7 @@ import {
 import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 
 const BALANCE_MS = 4000;
+const DAY_SECONDS = 24 * 60 * 60;
 /** A creator who waited longer than this starts by hand. */
 const ASK_START_SECONDS = 60;
 /** Offer to collect by hand once the crank is this late. */
@@ -262,6 +263,10 @@ function matchSnapshot() {
     seat,
     joined,
     delegated: client.delegated,
+    // Delegated once and never played: the match cost went to the rollup.
+    unplayed: joined && state.endsAt > 0 && state.turnCount === 0 && state.picksMade === 0,
+    costKept: state.endsAt > 0 && !client.takeAt,
+    waitsForCreator: unstarted && seat === 1,
     askStart: unstarted && seat === 0 && waited > ASK_START_SECONDS,
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
@@ -273,13 +278,25 @@ function matchSnapshot() {
   };
 }
 
+/** The rollup stopped answering: when the player gets the stake back, on their own clock. */
+function stalledSnapshot() {
+  const stalled = client.stalled;
+  if (!stalled) return null;
+
+  const local = Date.now() + (stalled.at - client.now()) * 1000;
+  const clock = new Date(local).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return { asked: stalled.asked, due: local <= Date.now(), clock, stake: stalled.stake / LAMPORTS_PER_SOL };
+}
+
 function snapshot() {
   return JSON.stringify({
     wallet: {
       address: mode ? chain.owner.publicKey.toBase58() : "",
       sol: balance / LAMPORTS_PER_SOL,
     },
-    account: { mode, ready, name: walletName, pocket: pocket / LAMPORTS_PER_SOL },
+    account: { mode, ready, lapse: chain.lapse ?? "", name: walletName, pocket: pocket / LAMPORTS_PER_SOL },
+    limits: { sol: SESSION_BUDGET / LAMPORTS_PER_SOL, days: SESSION_SECONDS / DAY_SECONDS },
+    stalled: stalledSnapshot(),
     wallets: fake ? ["Phantom"] : listWallets(),
     busy,
     error,

@@ -136,6 +136,11 @@ func _poor(amount: float) -> bool:
 # ---------- chọn màn ----------
 
 func _apply() -> void:
+	if snap.stalled != null:
+		_fight.visible = false
+		_fight.close_tray()
+		_show("stalled", JSON.stringify(snap.stalled), _draw_stalled)
+		return
 	var state = snap.match
 	if state == null:
 		Audio.music(Audio.Track.MENU)
@@ -261,7 +266,7 @@ func _play(before: Dictionary, state: Dictionary) -> void:
 ## Bắt đầu trận không cần bấm, và nhận thưởng nếu crank trễ. Bot do chain đi lượt.
 func _automate(elapsed: float) -> void:
 	var state = snap.match
-	if state == null or snap.busy != "" or _fight.is_rolling():
+	if state == null or snap.stalled != null or snap.busy != "" or _fight.is_rolling():
 		_idle = 0.0
 		return
 	var phase := int(state.phase)
@@ -369,8 +374,12 @@ func _draw_home() -> void:
 		DuelUi.button(_screen, blue, side, "PRACTICE", 34, practise, snap.busy != "")
 	DuelUi.button(_screen, blue, Rect2(370, 1076, 310, 112), "INVITE A FRIEND", 34,
 		func(): _stake_on("challenge"), snap.busy != "")
-	DuelUi.label(_screen, "Winner pays %d%% of the pot. Match cost %s SOL each" % [roundi(snap.feeShare * 100), snap.matchCost],
+	DuelUi.label(_screen, "%s. Match cost %s SOL each" % [_fee_text(), snap.matchCost],
 		Rect2(0, 1210, 720, 36), 26, DuelUi.DIM)
+
+
+func _fee_text() -> String:
+	return "Winner pays %d%% of the pot" % roundi(snap.feeShare * 100)
 
 
 ## Stakes on a match, or opens the wallet when the player cannot pay for one.
@@ -411,6 +420,25 @@ func _draw_found() -> void:
 		func(): _run("start"))
 
 
+## The rollup stopped answering. The client asks for the stake and takes it back, but only
+## while the page is open, so the player has to know when to be here.
+func _draw_stalled() -> void:
+	var stalled: Dictionary = snap.stalled
+	var next: String
+	if stalled.asked:
+		next = "Taking it back now" if stalled.due \
+			else "It comes back at about %s.\nKeep this page open, or open it again then." % stalled.clock
+	else:
+		next = "Asking for it back now" if stalled.due \
+			else "If it stays silent, open this page again\nat %s to get your stake back." % stalled.clock
+	_monster(Vector2(360, 800), 0.8)
+	DuelUi.label(_screen, "Your stake\nis safe", Rect2(0, 110, 720, 200), 84, DuelUi.GOLD)
+	_coin_line(_screen, "%.2f locked on Solana" % stalled.stake, 330, 48, DuelUi.CREAM)
+	DuelUi.label(_screen, "The match server is not answering.", Rect2(0, 860, 720, 50), 36, DuelUi.CREAM)
+	DuelUi.label(_screen, next, Rect2(0, 920, 720, 110), 34, DuelUi.CREAM)
+	_loader(_screen, Vector2(360, 1090), 11)
+
+
 func _draw_waiting() -> void:
 	var state: Dictionary = snap.match
 	_monster(Vector2(360, 860), 0.95)
@@ -427,7 +455,8 @@ func _draw_invited() -> void:
 	var state: Dictionary = snap.match
 	_monster(Vector2(360, 850), 0.9)
 	DuelUi.label(_screen, "You are\nchallenged!", Rect2(0, 110, 720, 210), 84, DuelUi.GOLD)
-	_coin_line(_screen, "Stake %.2f" % state.stake, 340, 48, DuelUi.CREAM)
+	_coin_line(_screen, "Stake %.2f" % state.stake, 330, 48, DuelUi.CREAM)
+	DuelUi.label(_screen, "+ %s match cost. %s" % [snap.matchCost, _fee_text()], Rect2(0, 396, 720, 40), 30, DuelUi.CREAM)
 	var green := load("res://assets/ui/shop/button-green.png")
 	if _poor(state.stake):
 		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _open_sheet(Sheet.WALLET))
@@ -486,9 +515,12 @@ func _update_status() -> void:
 		return
 	if _screen_name == "finding" and is_instance_valid(_status) and snap.match != null:
 		var waited := int(snap.match.queuedSeconds)
-		_status.text = ("Still looking  %d:%02d" if waited >= QUIET_SECONDS else "%d:%02d") % [waited / 60, waited % 60]
+		_status.text = ("Still looking  " if waited >= QUIET_SECONDS else "") + _clock(waited)
 		return
 	if _screen_name != "starting" or not is_instance_valid(_status):
+		return
+	if snap.match != null and snap.match.waitsForCreator:
+		_status.text = "Waiting for your rival to start  %s" % _clock(int(snap.match.secondsLeft))
 		return
 	_status.text = "Placing stakes" if snap.busy in ENTERING else "Dealing faces"
 
@@ -598,6 +630,10 @@ func _draw_fight() -> void:
 		DuelUi.link(_screen, "Ask the dice again", Rect2(180, 1000, 360, 60), func(): _run("retry"))
 
 
+func _clock(seconds: int) -> String:
+	return "%d:%02d" % [seconds / 60, seconds % 60]
+
+
 ## What a win adds to the winner's stake, after the fee on the whole pot.
 func _winnings(amount: float) -> float:
 	return amount - amount * 2 * float(snap.feeShare)
@@ -633,6 +669,13 @@ func _draw_result() -> void:
 		_coin_line(_screen, amount, 500, 72, DuelUi.GOOD if won else DuelUi.CREAM)
 	else:
 		DuelUi.label(_screen, "Practice match", Rect2(0, 500, 720, 80), 48, DuelUi.CREAM)
+
+	# A match that ran on the rollup has used up its cost, whoever won.
+	if staked and outcome == 3 and state.unplayed:
+		var who := "Your rival" if int(state.seat) == 1 else "You"
+		DuelUi.label(_screen, who + " did not start the match in time", Rect2(0, 460, 720, 40), 32, DuelUi.CREAM)
+	if staked and outcome == 3 and state.costKept:
+		DuelUi.label(_screen, "The %s SOL match cost is not returned" % snap.matchCost, Rect2(0, 590, 720, 40), 30, DuelUi.DIM)
 
 	var busy: bool = snap.busy != ""
 	if staked and not state.settled and not state.payoutLate:

@@ -136,6 +136,11 @@ export class FakeClient {
     return Date.now() / 1000;
   }
 
+  /** The fake rollup always answers. */
+  get stalled() {
+    return null;
+  }
+
   async settleLast() {}
 
   async keepWaiting() {

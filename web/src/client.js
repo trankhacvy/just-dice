@@ -42,12 +42,18 @@ const ERRORS = [
 /** The session pays network fees. */
 const GAS_TARGET = 15_000_000;
 const GAS_MIN = 6_000_000;
+/** Why a device may no longer stake. */
+const Lapse = Object.freeze({ NEW_DEVICE: "device", EXPIRED: "expired", SPENT: "spent" });
 /** How long one approval lets this device stake. */
-const SESSION_SECONDS = 7 * 24 * 60 * 60;
+export const SESSION_SECONDS = 7 * 24 * 60 * 60;
 /** The most one approval lets this device stake in total, whatever the purse holds. */
-const SESSION_BUDGET = 1_000_000_000;
+export const SESSION_BUDGET = 1_000_000_000;
 /** A session with less budget left cannot stake the lowest stake. */
 const MIN_BUDGET = 50_000_000;
+/** A rollup that has not shown the match for this long is not answering. */
+const SILENT_MS = 20_000;
+/** About how long Solana takes to make a slot. */
+const SLOT_SECONDS = 0.4;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -114,13 +120,19 @@ export class Client {
 
   /** Whether this device's session may stake from the purse. */
   async ready() {
+    this.lapse = await this.findLapse();
+    return !this.lapse;
+  }
+
+  /** Why the owner has to approve this device again, or "" when they do not. */
+  async findLapse() {
     const account = await this.base.getAccountInfo(this.purse, "confirmed");
-    if (account?.data.length !== program.PURSE_LEN) return false;
+    if (account?.data.length !== program.PURSE_LEN) return Lapse.NEW_DEVICE;
 
     const held = program.sessionOf(account.data);
-    return held.key.equals(this.session.publicKey)
-      && held.expiresAt > this.now()
-      && held.budget >= MIN_BUDGET;
+    if (!held.key.equals(this.session.publicKey)) return Lapse.NEW_DEVICE;
+    if (held.expiresAt <= this.now()) return Lapse.EXPIRED;
+    return held.budget < MIN_BUDGET ? Lapse.SPENT : "";
   }
 
   /**
@@ -162,6 +174,8 @@ export class Client {
     this.payout = "";
     this.enqueuedAt = 0;
     this.placedAt = 0;
+    this.silentSince = 0;
+    this.takeAt = 0;
     this.changedAt = Date.now();
   }
 
@@ -238,6 +252,7 @@ export class Client {
     if (match !== this.match) return;
     // Nothing on the rollup only means the match is not there yet.
     if (value || chain === "base") this.receive(chain, value, context.slot);
+    if (value && chain === "er") this.silentSince = 0;
   }
 
   /** Reads the match from wherever it lives now. */
@@ -245,6 +260,7 @@ export class Client {
     if (!this.match) return null;
     await this.read("base");
     if (this.delegated) {
+      this.silentSince ||= Date.now();
       await this.read("er").catch((failure) => {
         if (!this.overdue()) throw failure;
       });
@@ -252,6 +268,18 @@ export class Client {
       if (this.overdue()) this.state ??= this.held;
     }
     return this.state;
+  }
+
+  /**
+   * What the player waits for when the rollup stops answering: to ask for the match back,
+   * or to get it. `at` is when, in unix seconds. Null while all is well.
+   */
+  get stalled() {
+    const silent = this.silentSince && Date.now() - this.silentSince > SILENT_MS;
+    if (!this.delegated || !this.held || this.seat < 0 || !(silent || this.overdue())) return null;
+
+    const { stake, endsAt } = this.held;
+    return { asked: !!this.takeAt, at: this.takeAt || endsAt + program.RESCUE_MARGIN_SECONDS, stake };
   }
 
   /** Whether a delegated match has waited long enough to be taken back. */
@@ -685,7 +713,9 @@ export class Client {
     const read = (address) => this.base.getAccountInfo(address, "confirmed");
     const request = await read(program.requestAddress(match));
     if (!request) return this.onBase(...(await this.houseTopUp()), program.requestRescue(match));
-    if ((await this.base.getSlot("confirmed")) < program.expirySlot(request.data)) return;
+    const wait = program.expirySlot(request.data) - (await this.base.getSlot("confirmed"));
+    this.takeAt = this.now() + Math.max(0, wait) * SLOT_SECONDS;
+    if (wait > 0) return;
 
     const record = await read(program.commitRecordAddress(match));
     const reimbursement = record ? program.committer(record.data) : program.HOUSE;
