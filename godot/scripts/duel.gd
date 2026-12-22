@@ -438,8 +438,9 @@ func _draw_invited() -> void:
 
 func _draw_starting() -> void:
 	var state = snap.match
-	var practice: bool = state == null or state.vsBot
-	var amount: float = 0.0 if practice else state.stake
+	# Before the match exists, only the running action says which kind it is.
+	var practice: bool = snap.busy == "Starting" if state == null else state.vsBot
+	var amount: float = 0.0 if practice else (stake if state == null else state.stake)
 	var rival := "THE BOT" if practice else "RIVAL"
 	_monster(Vector2(360, 470), 0.62)
 	DuelUi.label(_screen, rival, Rect2(0, 480, 720, 60), 46, DuelUi.BAD)
