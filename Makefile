@@ -1,7 +1,11 @@
 PORT ?= 8765
 GODOT ?= godot
-# The system compiler: a shell with another SDKROOT breaks the native test build.
+# On macOS the system compiler: a shell with another SDKROOT breaks the native test build.
+ifeq ($(shell uname),Darwin)
 HOST_ENV := CC=/usr/bin/clang SDKROOT=$$(xcrun --show-sdk-path)
+else
+HOST_ENV :=
+endif
 SBF := cargo build-sbf --tools-version v1.54 --arch v3
 # Only this build takes the test validator. It never lands in target/deploy.
 TEST_SO_DIR := target/test-deploy
