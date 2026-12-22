@@ -10,6 +10,9 @@ const WANTED = [1, 2, 5, 4, 3, 6];
 const MAX_HP = 60;
 const MAX_TURNS = 30;
 const TURN_SECONDS = 60;
+/** How long the creator has to start once someone joined. */
+const QUEUED_START_SECONDS = 60;
+const INVITED_START_SECONDS = 300;
 const TX_MS = 1500;
 const VRF_MS = 300;
 const RIVAL_MS = 1100;
@@ -106,7 +109,8 @@ export class FakeClient {
     this.delegated = vsBot;
     this.state = {
       phase: Phase.LOBBY, outcome: 0, turn: 0, turnCount: 0, firstPicker: 0, picksMade: 0,
-      pool: [0, 0, 0, 0, 0, 0], rolled: [0, 1, 2], steps: [], vsBot, settled: false, stake,
+      pool: [0, 0, 0, 0, 0, 0], rolled: [0, 1, 2], steps: [], vsBot, queued: false, matchId: Date.now(),
+      settled: false, stake,
       deadline: Math.floor(Date.now() / 1000) + TURN_SECONDS,
       players: [this.player(creator), this.player(joiner)],
     };
@@ -128,13 +132,25 @@ export class FakeClient {
   /** Waits in the queue for a stranger. ?join=<ms> says how long until one comes. */
   async find(stake) {
     await this.create(stake, false);
-    this.state.queuedAt = Date.now();
+    this.state.queued = true;
+  }
+
+  async keepWaiting() {
+    return "";
   }
 
   async join() {
     await pause(TX_MS);
     this.lamports -= this.state.stake;
     this.state.players[1].wallet = this.purse;
+    this.seated();
+  }
+
+  /** Someone joined: the match is delegated and its creator has a while to start it. */
+  seated() {
+    const state = this.state;
+    const seconds = state.queued ? QUEUED_START_SECONDS : INVITED_START_SECONDS;
+    state.deadline = Math.floor(Date.now() / 1000) + seconds;
     this.delegated = true;
     this.changed = Date.now();
   }
@@ -158,8 +174,7 @@ export class FakeClient {
 
     if (!joined && this.seat === 0 && waited > this.joinMs) {
       state.players[1].wallet = anyone();
-      this.delegated = true;
-      this.changed = Date.now();
+      this.seated();
       return state;
     }
     const rival = 1 - Math.max(this.seat, 0);

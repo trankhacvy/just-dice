@@ -2,7 +2,7 @@
 import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import * as program from "./protocol.js";
-import { Ix, Phase, WAITING } from "./protocol.js";
+import { Ix, Phase, QUEUE_FRESH_SECONDS, WAITING } from "./protocol.js";
 
 const TIMEOUT_MS = 30_000;
 const BASE_POLL_MS = 400;
@@ -13,12 +13,28 @@ const PUSH_WAIT_MS = 600;
 const PAYOUT_WAIT_MS = 8_000;
 /** A crank that has not acted for this long has stopped. */
 const STALLED_MS = 12_000;
+/** Rounds of reading the queue and trying a stranger's match or one's own. */
+const FIND_ROUNDS = 5;
+/** An entry this close to going stale is not joined: it may be gone before the join lands. */
+const FRESH_MARGIN_SECONDS = 10;
+/** A match nobody joined asks the queue again this often, so its entry stays fresh. */
+const ENQUEUE_EVERY_MS = 60_000;
+/** The creator starts before the deadline. Others wait this long past it, then end the match. */
+const START_GRACE_SECONDS = 5;
+/** The program's errors for a match past its deadline, and for a queue that another player holds. */
+const TOO_LATE = 9;
+const QUEUE_TAKEN = 13;
+/** After this a transaction we lost sight of can no longer land: its blockhash is too old. */
+const LANDING_MS = 90_000;
+/** What keepWaiting says when our match no longer holds its place in the queue. */
+export const DISPLACED = "displaced";
 
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
   "Stake must be 0.05 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
   "Unknown validator", "Unknown oracle", "Too late", "Bot matches are practice only",
   "Your session ran out. Approve again", "Your session budget is used up. Approve again",
+  "Another player already waits there",
 ];
 
 /** The session pays network fees. */
@@ -33,9 +49,20 @@ const MIN_BUDGET = 50_000_000;
 
 const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 
-function explain(error) {
+/** The chain ran the transaction and the program said no. The code is its Custom error. */
+function refusal(error) {
   const code = error?.InstructionError?.[1]?.Custom;
-  return ERRORS[code] ?? JSON.stringify(error);
+  const failure = new Error(ERRORS[code] ?? JSON.stringify(error));
+  failure.code = code;
+  failure.refused = true;
+  return failure;
+}
+
+/** Whether two reads of a queue show the same entry, in the same state. */
+function sameEntry(a, b) {
+  if (!a || !b) return a === b;
+
+  return a.match.equals(b.match) && a.at === b.at && !!a.state === !!b.state;
 }
 
 export class Client {
@@ -118,6 +145,8 @@ export class Client {
     this.delegated = false;
     this.vrfMs = 0;
     this.payout = "";
+    this.enqueuedAt = 0;
+    this.placedAt = 0;
     this.changedAt = Date.now();
   }
 
@@ -239,7 +268,7 @@ export class Client {
       signature = await connection.sendRawTransaction(raw, { skipPreflight: true });
       for (let i = 0; i < 10; i++) {
         const [status] = (await connection.getSignatureStatuses([signature])).value;
-        if (status?.err) throw new Error(explain(status.err));
+        if (status?.err) throw refusal(status.err);
         if (status && status.confirmationStatus !== "processed") return signature;
         await pause(connection === this.er ? ER_POLL_MS : BASE_POLL_MS);
       }
@@ -275,17 +304,178 @@ export class Client {
     throw new Error(`Timed out: ${label}`);
   }
 
-  async create(stake) {
+  create(stake) {
+    return this.place(stake, () => []);
+  }
+
+  /** Stakes on a new match, with the instructions `after` makes for its address in the same transaction. */
+  async place(stake, after) {
     const matchId = Date.now();
     const session = this.session.publicKey;
     const match = program.matchAddress(this.purse, matchId);
-    const instructions = [program.create(session, this.purse, match, matchId, stake)];
+    const instructions = [program.create(session, this.purse, match, matchId, stake), ...after(match)];
+    await this.settleLast();
 
-    await this.onBase(...instructions);
+    // Follow it before the stake leaves: a transaction we lose sight of may still land.
     this.forget();
     this.follow(match);
+    this.placedAt = matchId;
+    try {
+      await this.onBase(...instructions);
+    } catch (failure) {
+      if (failure.refused) this.forget();
+      throw failure;
+    }
     await this.refresh();
     return this.until(() => !this.delegated, "new match");
+  }
+
+  /** Refuses a new stake while the last one may still be on its way. */
+  async settleLast() {
+    if (!this.match || this.state || !this.placedAt) return;
+
+    await this.refresh();
+    if (this.state) throw new Error("Your last match just opened");
+    if (Date.now() - this.placedAt < LANDING_MS) throw new Error("Still checking your last stake. Try again in a minute");
+  }
+
+  /** The match at `address` if it still waits for a second player on Solana. */
+  async waiting(address) {
+    const account = await this.base.getAccountInfo(address, "confirmed");
+    if (!account?.owner.equals(program.PROGRAM) || account.data.length !== program.MATCH_LEN) return null;
+
+    const state = program.decode(Buffer.from(account.data));
+    const open = state.phase === Phase.LOBBY && !state.settled
+      && state.players[1].wallet.equals(PublicKey.default);
+    return open ? state : null;
+  }
+
+  async readQueue(stake) {
+    const account = await this.base.getAccountInfo(program.queueAddress(stake), "confirmed");
+    return account ? program.decodeQueue(account.data) : null;
+  }
+
+  /**
+   * What the queue of a stake says: the match it names, its age in seconds, and that
+   * match's state if it still waits and the entry is fresh. Without a state the entry
+   * is dead, and an enqueue may replace it. Null when no one ever queued at this stake.
+   */
+  async queueEntry(stake) {
+    const entry = await this.readQueue(stake);
+    if (!entry) return null;
+
+    const age = Date.now() / 1000 - entry.at;
+    const state = age < QUEUE_FRESH_SECONDS ? await this.waiting(entry.match) : null;
+    return { ...entry, age, state };
+  }
+
+  /**
+   * Joins the match that waits at this stake, or waits in the queue for someone else.
+   * It stakes once: another round starts only after the transaction before it was
+   * refused. Anything else, a timeout included, may have landed, so it throws.
+   */
+  async find(stake) {
+    await this.settleLast();
+
+    // The program refused to replace an entry, so it is fresh whatever our own clock says.
+    let taken = false;
+    for (let round = 0; round < FIND_ROUNDS; round++) {
+      const entry = await this.queueEntry(stake);
+      if (taken && entry && !entry.state) entry.state = await this.waiting(entry.match);
+      if (!taken && this.fading(entry)) {
+        await pause((QUEUE_FRESH_SECONDS - entry.age + 1) * 1000);
+        continue;
+      }
+
+      try {
+        await (entry?.state ? this.meet(entry) : this.queueUp(stake, entry));
+        return;
+      } catch (failure) {
+        if (!failure.refused) throw failure;
+
+        // Never keep following a match that was not ours to join.
+        this.forget();
+        taken = failure.code === QUEUE_TAKEN;
+        if (!taken && sameEntry(entry, await this.queueEntry(stake))) throw failure;
+      }
+    }
+    throw new Error("Too many players at once. Try again");
+  }
+
+  /** An entry too old to join and too fresh to replace: it is about to go stale. Our own is not. */
+  fading(entry) {
+    if (!entry?.state || entry.age < QUEUE_FRESH_SECONDS - FRESH_MARGIN_SECONDS) return false;
+
+    return !entry.state.players[0].wallet.equals(this.purse);
+  }
+
+  /** Opens the match in the queue, and joins it unless it is our own. */
+  async meet(entry) {
+    const own = entry.state.players[0].wallet.equals(this.purse);
+    await this.open(entry.match);
+    if (own) {
+      this.enqueuedAt = entry.at * 1000;
+      return;
+    }
+    await this.join();
+  }
+
+  /** Creates a match and takes the queue with it, in one transaction. */
+  async queueUp(stake, entry) {
+    const session = this.session.publicKey;
+    // The program wants the match the queue names now, or the new one when it names none.
+    await this.place(stake, (match) => [
+      program.enqueue(session, match, stake, entry?.match ?? match),
+    ]);
+    this.enqueuedAt = Date.now();
+  }
+
+  /** Whether our own match waits in the queue with nobody in it. */
+  get alone() {
+    const state = this.state;
+    if (!state?.queued || this.delegated || state.phase !== Phase.LOBBY) return false;
+
+    return this.seat === 0 && state.players[1].wallet.equals(PublicKey.default);
+  }
+
+  /**
+   * Asks the queue again once a minute, so our match stays the one that waits. Says
+   * DISPLACED when another player holds the queue, or when our match ran out while this
+   * device slept.
+   */
+  async keepWaiting() {
+    if (!this.alone || Date.now() - this.enqueuedAt < ENQUEUE_EVERY_MS) return "";
+
+    // Set first, so that a failure waits the same minute before trying again.
+    this.enqueuedAt = Date.now();
+    const { stake } = this.state;
+    const entry = await this.readQueue(stake);
+    // After a reload we do not know when we asked last: the queue does.
+    const lastAt = entry?.match.equals(this.match) ? entry.at * 1000 : 0;
+    if (Date.now() - lastAt < ENQUEUE_EVERY_MS) {
+      this.enqueuedAt = lastAt;
+      return "";
+    }
+
+    try {
+      await this.onBase(
+        program.enqueue(this.session.publicKey, this.match, stake, entry?.match ?? this.match));
+    } catch (failure) {
+      if ([QUEUE_TAKEN, TOO_LATE].includes(failure.code)) return DISPLACED;
+      throw failure;
+    }
+    return "";
+  }
+
+  /** Gives up a match that lost its place, and looks for a player again. */
+  async replace() {
+    const { stake } = this.state;
+    await this.refresh();
+    // Someone joined while we were deciding: this match is the one to play.
+    if (!this.alone) return;
+
+    await this.cancel();
+    await this.find(stake);
   }
 
   async join(validator) {
@@ -391,6 +581,9 @@ export class Client {
     if (Date.now() - this.changedAt < STALLED_MS) return;
 
     const { phase, endsAt } = this.state;
+    // A validator that stopped answering needs the rescue below instead.
+    if (phase === Phase.LOBBY && this.delegated && !this.overdue()) return this.endUnstarted();
+
     const over = endsAt > 0 && Date.now() / 1000 > endsAt;
     if (!this.delegated) {
       // A validator asked for a match may return it unfinished.
@@ -406,6 +599,19 @@ export class Client {
     this.changedAt = Date.now();
     if (overdue) return this.reclaim();
     await this.onRollup(program.tick(this.match));
+  }
+
+  /**
+   * Only the creator starts a match, and the crank only exists once it has. When the
+   * creator never does, the deadline passes and anyone may end it in a draw.
+   */
+  async endUnstarted() {
+    const late = Date.now() / 1000 - this.state.deadline;
+    if (late < START_GRACE_SECONDS) return;
+
+    this.changedAt = Date.now();
+    await this.tolerate(() => this.claim(), () => this.state?.phase === Phase.FINISHED);
+    await this.collect();
   }
 
   /** Asks the validator for the match, and takes it when the wait for that is over. */

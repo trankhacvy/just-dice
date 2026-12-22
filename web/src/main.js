@@ -1,6 +1,6 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Client } from "./client.js";
+import { Client, DISPLACED } from "./client.js";
 import { FakeClient } from "./fake.js";
 import { FEE_SHARE, MATCH_COST, Phase, STALL_SECONDS, WAITING } from "./protocol.js";
 import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
@@ -158,8 +158,9 @@ const actions = {
   add: { label: "Check Phantom", run: paying((sol) => chain.fund(lamports(sol))) },
   cashout: { label: "Check Phantom", run: paying(() => chain.cashOut()) },
   practice: { label: "Starting", run: startPractice },
-  find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).then(remember)) },
-  challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).then(remember)) },
+  find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).finally(remember)) },
+  replace: { label: "Staking", run: paying(() => client.replace().finally(remember)) },
+  challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).finally(remember)) },
   join: { label: "Joining", run: paying(() => client.join().then(remember)) },
   cancel: { label: "Refunding", run: paying(() => client.cancel()) },
   start: { label: "Shuffling the draft", run: () => client.start() },
@@ -218,8 +219,8 @@ function matchSnapshot() {
     delegated: client.delegated,
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
-    queued: !!state.queuedAt,
-    queuedSeconds: state.queuedAt ? Math.floor((Date.now() - state.queuedAt) / 1000) : 0,
+    // The match id is when the creator began to wait.
+    queuedSeconds: state.queued && !joined ? Math.max(0, Math.floor((Date.now() - state.matchId) / 1000)) : 0,
     canClaim: state.phase !== Phase.FINISHED && (overTime || (!botTurn && late > grace)),
     payoutLate: payoutLate(id, state),
     players: state.players.map((player) => ({ ...player, wallet: player.wallet.toBase58() })),
@@ -253,6 +254,8 @@ async function follow() {
 
   await client.nudge();
   await client.findPayout();
+  // Our match lost its place in the queue: give it up and look again.
+  if ((await client.keepWaiting()) === DISPLACED) run("replace");
 }
 
 async function watch() {

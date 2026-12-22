@@ -39,12 +39,12 @@ The player trusts the rollup validator to run the program honestly. The program 
 
 | Account | Seeds | Today | v2 |
 | --- | --- | --- | --- |
-| Match | `match`, creator purse, match id | 238 bytes, `ends_at` last, delegated while playing | no `vs_bot`, closed after payout |
+| Match | `match`, creator purse, match id | 238 bytes, `ends_at` last, delegated while playing. Byte 27 is `queued`: 1 when the match went through the queue | closed after payout |
 | Vault | `vault`, match | both stakes, never delegated | stakes and both match costs |
 | House | `house` | pays match rent and delegation, funds the bot | pays match rent and delegation, gets match costs |
 | Purse | `purse`, owner | 32 bytes: session key | session key, expiry, stake cap |
 | Treasury | `treasury` | | fees |
-| Queue | `queue`, stake tier | | one waiting match and when it entered |
+| Queue | `queue`, stake (u64 LE) | 40 bytes: the waiting match, then the unix time of its last `enqueue`. The house pays its rent once per tier, 0.05 and 0.1 SOL | same |
 | Identity | `identity` | signs VRF requests | same |
 
 ## Instructions
@@ -54,10 +54,10 @@ The player trusts the rollup validator to run the program honestly. The program 
 | `fund` | Solana | owner | sets session | adds expiry and cap |
 | `withdraw` | Solana | owner | purse to owner | same |
 | `create`, `join` | Solana | session | stake from purse | plus match cost |
-| `enter` | Solana | session | | joins the queued match, or creates one and queues it. From the waiting creator it only refreshes the queue time |
-| `cancel` | Solana | player, or anyone when late | refunds | also clears the queue |
-| `delegate` | Solana | player | house pays, through our own CPI, and sets `ends_at` | same |
-| `start` | rollup | session | either player | only the creator, within 60 seconds of the join |
+| `enqueue` (20) | Solana | creator session | | puts the creator's waiting match in the queue of its stake, or refreshes its own entry. Moves no player money |
+| `cancel` | Solana | player, or anyone when late | refunds | same. The queue is not cleared: an entry whose match no longer waits counts as empty |
+| `delegate` | Solana | player | house pays, through our own CPI, and sets `ends_at` | same, and sets the start deadline: 60 seconds for a queued match, 300 for an invited one |
+| `start` | rollup | creator session | either player | only the creator, before the start deadline |
 | `pick`, `roll`, `commit`, `retry` | rollup | session | play | same, no bot |
 | `callback_randomness` | rollup | VRF identity | dice | same |
 | `tick` | rollup | none | bot, timeouts, pay | timeouts, pay |
@@ -115,8 +115,8 @@ sequenceDiagram
   participant S as Solana
   participant R as Rollup
   participant V as VRF
-  A->>S: enter (queue empty: create, queue)
-  B->>S: enter (join) + delegate
+  A->>S: create, enqueue
+  B->>S: join + delegate
   A->>R: start (schedules the crank)
   R->>V: request
   V->>R: callback: pool and first picker
@@ -139,7 +139,7 @@ sequenceDiagram
 | Failure | Detected by | Ends as |
 | --- | --- | --- |
 | No opponent | lobby deadline, 15 minutes | `cancel`, full refund |
-| Delegated, never started | start deadline, 60 seconds | `claim_timeout`, `close`, `settle`: draw. No crank runs yet, so the client or backend must call it |
+| Delegated, never started | start deadline, 60 seconds for a queued match, 300 for an invited one | `claim_timeout`, `close`, `settle`: draw, both stakes back, no fee. No crank runs yet, so the client or backend must call it |
 | Match runs too long | `ends_at`, 90 minutes after delegation | draw. No move or oracle answer is accepted after it |
 | Player idle on their move | 60 second turn deadline | that player loses |
 | Oracle silent | crank retries, then 5 minutes past the deadline | draw |
@@ -165,16 +165,17 @@ The delegation program has an exit for a silent validator: `RequestUndelegation`
 
 ## Matchmaking
 
-No server. One queue account per stake tier.
+No server. One queue account per stake tier (0.05 and 0.1 SOL). The queue only names a match. `create`, `join` and `cancel` move the money.
 
 1. The client reads the queue.
-2. Empty, or older than 2 minutes: `enter` creates a match and writes it into the queue.
-3. Otherwise: `enter` joins that match and clears the queue, then `delegate`, in one transaction.
-4. If two players race, one transaction fails and the client reads again.
-5. A waiting client enters again every 2 minutes, so an absent player is not matched. This moves no money.
-6. The creator starts the match. If they are gone, nobody else can, and it ends as a draw after 60 seconds. The joiner loses the match cost, not the stake.
+2. It names a match that still waits and is younger than 2 minutes: the client `join`s it and `delegate`s.
+3. Otherwise: the client `create`s a match and `enqueue`s it.
+4. `enqueue` takes the entry only if the queue is empty, or names this match, or the entry is older than 2 minutes, or its match no longer waits. A match waits while it is open, alone and unsettled. A closed, delegated, joined or cancelled one does not. Else the error is `QueueTaken` (13).
+5. The client passes the match the entry names as the queued match. If the entry changed meanwhile, the call fails with `InvalidSeeds`, and the client reads again. The same holds when two players race.
+6. A waiting client calls `enqueue` again every minute. Each call moves the entry time and the match deadline by 15 minutes, so an abandoned match expires.
+7. Only the creator starts the match. If they are gone, it ends as a draw after 60 seconds. The joiner loses the match cost, not the stake.
 
-One write lock per tier limits throughput. It is far above what we expect. #25 measures it.
+Only a creator's own session may enqueue, and only a stake in the tier list gets a queue, so nobody can make the house pay rent for endless queues. A tier queue is one write lock. It is far above what we expect. #25 measures it.
 
 ## Session key
 

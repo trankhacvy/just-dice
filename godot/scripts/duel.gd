@@ -175,7 +175,7 @@ func _apply() -> void:
 	elif snap.busy in ENTERING or state.joined and phase < Phase.DRAFT:
 		# Khoá cố định để xúc xắc không bị dựng lại giữa chừng.
 		_show("starting", "stuck" if _waiting > STUCK_SECONDS else "", _draw_starting)
-	elif state.queued and not state.joined:
+	elif state.queued and not state.joined and int(state.seat) >= 0:
 		_show("finding", "%s|%s|%s" % [state.queuedSeconds >= QUIET_SECONDS, _copied, snap.busy], _draw_finding)
 	elif not state.joined:
 		_show("invited" if int(state.seat) < 0 else "waiting", key,
@@ -271,7 +271,9 @@ func _automate(elapsed: float) -> void:
 	var action := ""
 	match phase:
 		Phase.LOBBY:
-			if state.joined and state.delegated:
+			# Only the creator starts, and only before the deadline. Past it, anyone may end the match.
+			var may_start: bool = int(state.seat) == 0 and state.secondsLeft > 0
+			if state.joined and state.delegated and may_start:
 				action = "start"
 		Phase.FINISHED:
 			# Crank trễ thì một bên tự nhận thưởng.

@@ -70,12 +70,8 @@ pub fn create(program_id: &Address, accounts: &[AccountView], data: &[u8]) -> Pr
         &[Signer::from(&seeds)],
     )?;
 
-    if vs_bot != 0 {
-        house_deposit(program_id, house, vault, stake)?;
-    }
-
     let meta = Meta {
-        vs_bot: vs_bot != 0,
+        queued: false,
         settled: false,
         bump,
         match_id: u64::from_le_bytes(*match_id),

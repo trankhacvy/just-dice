@@ -1,6 +1,6 @@
 //! Moves. They run on the rollup, and randomness arrives by VRF callback.
 
-use dice_duel_rules::{Game, Phase, Rng};
+use dice_duel_rules::{Game, Phase, Rng, Seat};
 use ephemeral_rollups_pinocchio::vrf::{
     program_identity_pda, scoped_vrf_identity, RequestRandomness, RequestRandomnessCpi,
     IDENTITY_SEED,
@@ -39,6 +39,16 @@ fn require_mover(signer: &AccountView, game: &Game, meta: &Meta) -> ProgramResul
         return Err(Error::NotYourMove.into());
     }
     require_in_time(meta)
+}
+
+/// Only the creator starts, so a stranger cannot take over a match its creator left.
+fn require_creator(signer: &AccountView, meta: &Meta) -> ProgramResult {
+    require_signer(signer)?;
+
+    if !meta.controls(Seat::A, signer.address()) {
+        return Err(Error::NotYourMove.into());
+    }
+    Ok(())
 }
 
 fn require_player(signer: &AccountView, meta: &Meta) -> ProgramResult {
@@ -154,7 +164,7 @@ pub fn start(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let vrf = Vrf::parse(&accounts[..7])?;
     let (mut game, meta) = load(program_id, vrf.match_account)?;
 
-    require_player(vrf.signer, &meta)?;
+    require_creator(vrf.signer, &meta)?;
     if !meta.has_both_players() {
         return Err(Error::WrongPhase.into());
     }

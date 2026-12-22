@@ -17,7 +17,7 @@ const SLOT_HASHES = new PublicKey("SysvarS1otHashes111111111111111111111111111")
 export const Ix = Object.freeze({
   CREATE: 0, JOIN: 1, CANCEL: 2, DELEGATE: 3, START: 4, PICK: 5, ROLL: 6,
   COMMIT: 7, RETRY: 8, CLAIM_TIMEOUT: 9, CLOSE: 10, SETTLE: 11, TICK: 13, FUND: 14, WITHDRAW: 15,
-  REQUEST_RESCUE: 16, RESCUE: 17, CLOSE_MATCH: 18,
+  REQUEST_RESCUE: 16, RESCUE: 17, CLOSE_MATCH: 18, ENQUEUE: 20,
 });
 export const Phase = Object.freeze({
   LOBBY: 0, DEALING: 1, DRAFT: 2, TURN_START: 3, ROLLING: 4, CHOOSING: 5, RESOLVING: 6, FINISHED: 7,
@@ -32,6 +32,8 @@ export const FEE_SHARE = 0.05;
 export const STALL_SECONDS = 300;
 /** Seconds past its end before a delegated match can be asked back from its validator. */
 export const RESCUE_MARGIN_SECONDS = 30 * 60;
+/** Seconds an entry in a stake's queue counts as someone waiting. */
+export const QUEUE_FRESH_SECONDS = 120;
 /** The delegation program's record of such a request. */
 export const REQUEST_LEN = 48;
 /** Where that record holds the slot from which the match can be taken. */
@@ -44,7 +46,9 @@ const SLOTS = 6;
 const POOL = 6;
 const PLAYER_AT = [58, 144];
 const ENDS_AT = 230;
-const MATCH_LEN = 238;
+export const MATCH_LEN = 238;
+const QUEUE_TIME_AT = 32;
+export const QUEUE_LEN = 40;
 /** A purse holds the session key, when it expires (unix seconds) and what it may still stake. */
 const PURSE_EXPIRES_AT = 32;
 const PURSE_BUDGET = 40;
@@ -61,6 +65,8 @@ export function u64(value) {
 export const matchAddress = (creator, matchId) =>
   find([Buffer.from("match"), creator.toBuffer(), u64(matchId)]);
 export const vaultAddress = (match) => find([Buffer.from("vault"), match.toBuffer()]);
+/** Where players of one stake find each other. It names the match that waits. */
+export const queueAddress = (stake) => find([Buffer.from("queue"), u64(stake)]);
 export const HOUSE = find([Buffer.from("house")]);
 export const TREASURY = find([Buffer.from("treasury")]);
 /** An account the delegation program keeps about a match. */
@@ -111,6 +117,16 @@ export const create = (session, purse, match, matchId, stake) =>
     meta(session, true, true), meta(purse, true), meta(match, true),
     meta(vaultAddress(match), true), meta(HOUSE, true), meta(SystemProgram.programId),
   ], u64(matchId), u64(stake), [0]);
+
+/**
+ * Puts a waiting match in the queue of its stake. `queuedMatch` is the match the queue
+ * names now, or `match` itself when it names none.
+ */
+export const enqueue = (session, match, stake, queuedMatch) =>
+  build(Ix.ENQUEUE, [
+    meta(session, true, true), meta(match, true), meta(queueAddress(stake), true),
+    meta(queuedMatch), meta(HOUSE, true), meta(SystemProgram.programId),
+  ]);
 
 export const join = (session, purse, match) =>
   build(Ix.JOIN, [
@@ -163,7 +179,6 @@ export const close = (session, match) =>
 
 const payees = (state) => {
   const a = state.players[0].wallet;
-  if (state.vsBot) return [a, HOUSE];
   const b = state.players[1].wallet;
   return [a, b.equals(PublicKey.default) ? a : b];
 };
@@ -212,6 +227,16 @@ export const rescue = (match, state, reimbursement) => {
   ]);
 };
 
+/** What a queue says: the match that waits, and when it last asked to (unix seconds). */
+export function decodeQueue(data) {
+  if (data.length !== QUEUE_LEN) throw new Error("not a queue account");
+  const bytes = Buffer.from(data);
+  return {
+    match: new PublicKey(bytes.subarray(0, QUEUE_TIME_AT)),
+    at: Number(bytes.readBigUInt64LE(QUEUE_TIME_AT)),
+  };
+}
+
 function decodePlayer(data, at) {
   const faces = [];
   for (let die = 0; die < DICE; die++) {
@@ -242,8 +267,12 @@ export function decode(data) {
     pool: [...data.subarray(6, 6 + POOL)],
     rolled: [...data.subarray(12, 12 + DICE)],
     steps,
-    vsBot: data[27] !== 0,
+    // Practice is the only bot match, and it never reaches a chain.
+    vsBot: false,
+    queued: data[27] !== 0,
     settled: data[28] !== 0,
+    // The client sets the id to the time it created the match, in milliseconds.
+    matchId: Number(data.readBigUInt64LE(30)),
     stake: Number(data.readBigUInt64LE(38)),
     deadline: Number(data.readBigUInt64LE(46)),
     endsAt: Number(data.readBigUInt64LE(ENDS_AT)),
