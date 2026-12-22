@@ -2195,6 +2195,12 @@ fn an_invite_key_cannot_do_anything_but_open_the_seat() {
     let error = duel.send(Base, &key, CANCEL, &[], accounts.clone()).unwrap_err();
     assert!(error.contains("Custom(2)"), "{error}");
 
+    let validator = duel.svm.validator_identity();
+    let mut early = duel.delegate_accounts(validator);
+    early[0].pubkey = key.pubkey();
+    let error = duel.send(Base, &key, DELEGATE, &[], early).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+
     // Nor after someone sat down: the seat's session is the player's by then.
     duel.join_with(STAKE, &key, true).unwrap();
     let error = duel.send(Base, &key, CANCEL, &[], accounts).unwrap_err();
@@ -2242,4 +2248,31 @@ fn a_kept_match_stays_out_of_the_queue() {
     let error = duel.enqueue(0, game).unwrap_err();
 
     assert!(error.contains("Custom(0)"), "{error}");
+}
+
+/// A creator can cancel, close and create again, all at the address the queue names.
+#[test]
+fn a_match_swapped_behind_the_queue_does_not_block_it() {
+    let other_stake = 2 * STAKE;
+    for (stake, guest, queue_again) in [
+        (STAKE, Address::new_unique(), false),
+        (other_stake, Address::default(), false),
+        (other_stake, Address::default(), true),
+    ] {
+        let mut duel = Duel::new();
+        let game = duel.game;
+        duel.enqueue(0, game).unwrap();
+        duel.cancel_alone();
+        duel.close_match_to(duel.house).unwrap();
+        duel.create_raw(0, 0, 1, stake, guest).unwrap();
+        if queue_again {
+            let queue = duel.queue_of(stake);
+            duel.enqueue_raw(0, game, queue, game).unwrap();
+        }
+
+        let rival = duel.rival(7, STAKE);
+        duel.enqueue(1, rival).unwrap();
+
+        assert_eq!(duel.entry(STAKE).0, rival, "{stake} {guest} {queue_again}");
+    }
 }

@@ -29,6 +29,8 @@ export const EXPIRE = "expire";
 /** The program's errors for a match past its deadline, and for a queue that another player holds. */
 const TOO_LATE = 9;
 const QUEUE_TAKEN = 13;
+const SEAT_KEPT = 14;
+const OTHER_STAKE = 15;
 /** After this a transaction we lost sight of can no longer land: its blockhash is too old. */
 export const LANDING_MS = 90_000;
 /** Where the clock sysvar keeps the unix time. */
@@ -36,14 +38,12 @@ const CLOCK_TIME_AT = 32;
 /** What keepWaiting says when our match no longer holds its place in the queue. */
 export const DISPLACED = "displaced";
 
-const KEPT = "This seat is kept for someone else";
-
 const ERRORS = [
   "Not possible right now", "That choice is not allowed", "Not your move",
   "Stake must be 0.05 to 0.1 SOL", "Too early", "Already paid out", "Stale randomness",
   "Unknown validator", "Unknown oracle", "Too late", "",
   "Your session ran out. Approve again", "Your session budget is used up. Approve again",
-  "Another player already waits there", KEPT, "The stake changed. Look again",
+  "Another player already waits there", "This seat is kept for someone else", "The stake changed. Look again",
 ];
 
 /** The session pays network fees. */
@@ -191,9 +191,11 @@ export class Client {
     this.changedAt = Date.now();
   }
 
-  async open(address) {
+  /** `guestKey` is the key of an invite link. It is known before the first read, which may fail. */
+  async open(address, guestKey = null) {
     await this.syncClock();
     this.forget();
+    this.guestKey = guestKey;
     this.follow(new PublicKey(address));
     return this.refresh();
   }
@@ -473,8 +475,14 @@ export class Client {
     if (!entry) return null;
 
     const age = this.now() - entry.at;
-    const state = age < QUEUE_FRESH_SECONDS ? await this.waiting(entry.match) : null;
+    const state = age < QUEUE_FRESH_SECONDS ? await this.queuedAt(entry.match, stake) : null;
     return { ...entry, age, state };
+  }
+
+  /** A match that waits for anyone at this stake. Its creator may have swapped it for another. */
+  async queuedAt(address, stake) {
+    const state = await this.waiting(address);
+    return state?.queued && state.stake === stake && !state.guest ? state : null;
   }
 
   /**
@@ -489,14 +497,14 @@ export class Client {
     let taken = false;
     for (let round = 0; round < FIND_ROUNDS; round++) {
       const entry = await this.queueEntry(stake);
-      if (taken && entry && !entry.state) entry.state = await this.waiting(entry.match);
+      if (taken && entry && !entry.state) entry.state = await this.queuedAt(entry.match, stake);
       if (!taken && this.fading(entry)) {
         await pause((QUEUE_FRESH_SECONDS - entry.age + 1) * 1000);
         continue;
       }
 
       try {
-        await (entry?.state ? this.meet(entry) : this.queueUp(stake, entry));
+        await (entry?.state ? this.meet(entry, stake) : this.queueUp(stake, entry));
         return;
       } catch (failure) {
         if (!failure.refused) throw failure;
@@ -518,14 +526,14 @@ export class Client {
   }
 
   /** Opens the match in the queue, and joins it unless it is our own. */
-  async meet(entry) {
+  async meet(entry, stake) {
     const own = entry.state.players[0].wallet.equals(this.purse);
     await this.open(entry.match);
     if (own) {
       this.enqueuedAt = entry.at;
       return;
     }
-    await this.join();
+    await this.join(stake);
   }
 
   /** Creates a match and takes the queue with it, in one transaction. */
@@ -613,7 +621,7 @@ export class Client {
       throw new Error("Your rival left");
     }
     try {
-      await this.join();
+      await this.join(stake);
     } catch (failure) {
       if (!failure.refused) throw failure;
 
@@ -706,13 +714,15 @@ export class Client {
     if (this.alone) await this.cancel();
   }
 
-  async join(validator) {
+  /** `stake` is what the player saw. The match may be another one by now, at the same address. */
+  async join(stake, validator) {
     await this.settleLast();
-    if (this.kept) throw new Error(KEPT);
+    if (this.kept) throw refusal({ InstructionError: [0, { Custom: SEAT_KEPT }] });
+    if (this.state.stake !== stake) throw refusal({ InstructionError: [0, { Custom: OTHER_STAKE }] });
 
     const session = this.session.publicKey;
     // A key that is not for this seat has no business in the transaction.
-    const { stake, guest } = this.state;
+    const { guest } = this.state;
     const key = guest && this.guestKey?.publicKey.equals(guest) ? this.guestKey : null;
     this.placed();
     try {

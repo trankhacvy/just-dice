@@ -174,7 +174,7 @@ func _apply() -> void:
 	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
 		int(state.seat), state.joined, state.settled, picked, reroll, snap.busy, state.canClaim,
 		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling(), state.payoutLate, snap.payout,
-		"%s %s %s" % [DuelTutor.active(state), state.rematch.can, state.rematch.offered]]
+		"%s %s %s %s %s" % [DuelTutor.active(state), state.rematch.can, state.rematch.offered, state.stake, state.kept]]
 	# Giving up our own offer to join the rival looks finished for a moment.
 	var moving: bool = snap.busy in ENTERING and not state.joined
 	if phase == Phase.FINISHED and not moving:
@@ -485,7 +485,7 @@ func _draw_invited() -> void:
 	if _poor(state.stake):
 		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _open_sheet(Sheet.WALLET))
 	else:
-		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _run("join"))
+		_action(_screen, green, Rect2(130, 920, 460, 164), "ACCEPT", 72, func(): _run("join", [state.stake]))
 	DuelUi.link(_screen, "No thanks", Rect2(180, 1120, 360, 80), func(): _run("leave"))
 
 
