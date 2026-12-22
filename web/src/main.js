@@ -1,4 +1,5 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
+import "./engine.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { Client, DISPLACED, LANDING_MS } from "./client.js";
 import { FakeClient } from "./fake.js";
