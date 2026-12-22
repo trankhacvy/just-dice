@@ -1,6 +1,6 @@
 // Staked matches on devnet, through the same client the web build uses. Nothing
 // here asks for a payout: the crank has to.
-// Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|rescue-open|rescue-finish]
+// Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|held|rescue-open|rescue-finish]
 // The queue of a stake is shared by everyone on devnet. A scenario that uses it leaves it dead.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -46,6 +46,18 @@ const SETTLED_WAIT_MS = 20_000;
 const RESCUE_POLL_MS = 60_000;
 const RESCUE_GIVE_UP_MS = 6 * 60 * 60 * 1000;
 const RESCUE_STATE_FILE = process.env.RESCUE_STATE ?? "/tmp/dice-duel-rescue.json";
+
+// Node reuses sockets the RPC has already closed. A signed transaction may be sent twice, so any request may.
+const plainFetch = globalThis.fetch;
+globalThis.fetch = async (...args) => {
+  for (let left = 3; ; left--) {
+    try {
+      return await plainFetch(...args);
+    } catch (failure) {
+      if (left === 0) throw failure;
+    }
+  }
+};
 
 const secret = JSON.parse(readFileSync(`${homedir()}/.config/solana/id.json`));
 const funder = Keypair.fromSecretKey(Uint8Array.from(secret));
@@ -466,6 +478,41 @@ const scenarios = {
     assert.equal(joiner.state.outcome, 3, "not a draw");
     await assertPaid(match, [creator, joiner], staked, 3);
     await closeAndCheck(joiner, creator);
+    creator.forget();
+    joiner.forget();
+  },
+
+  /** A joiner who does not delegate cannot hold the match: the creator's client does it. */
+  async held() {
+    await assertQueueFree();
+    const [creator, joiner] = await Promise.all([stranger(), stranger()]);
+    await creator.find(STAKE);
+    await joiner.open(creator.match);
+    await joiner.onBase(program.join(joiner.session.publicKey, joiner.purse, creator.match));
+
+    const start = Date.now();
+    while (!creator.delegated) {
+      assert.ok(Date.now() - start < WAIT_MS, "the match is still held back");
+      await creator.refresh();
+      await creator.nudge();
+      await pause(ABSENT_POLL_MS);
+    }
+    console.log(`handed over after ${Math.round((Date.now() - start) / 1000)} s`);
+
+    await creator.start();
+    const staked = await money([creator, joiner]);
+    // The joiner never moves. The creator plays on, so the joiner loses on the timer.
+    while (creator.state.phase !== Phase.FINISHED) {
+      assert.ok(Date.now() - start < ABANDON_MS, "the match never ended");
+      await creator.refresh();
+      const { phase, turn } = creator.state;
+      if (turn === 0 && move[phase]) await move[phase](creator, creator.state);
+      else await pause(ABSENT_POLL_MS);
+    }
+    const { outcome } = await paidByItself(creator.match, WAIT_MS);
+    assert.equal(outcome, 1, "the one who held the match did not lose");
+    await assertPaid(creator.match, [creator, joiner], staked, outcome);
+    await closeAndCheck(creator, joiner);
     creator.forget();
     joiner.forget();
   },

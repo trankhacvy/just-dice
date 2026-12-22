@@ -1,5 +1,5 @@
 // Plays matches: sends the instructions and follows the account across both chains.
-import { Connection, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import { Connection, PublicKey, SYSVAR_CLOCK_PUBKEY, SystemProgram, Transaction } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import * as program from "./protocol.js";
 import { Ix, Phase, QUEUE_FRESH_SECONDS, WAITING } from "./protocol.js";
@@ -25,7 +25,9 @@ const START_GRACE_SECONDS = 5;
 const TOO_LATE = 9;
 const QUEUE_TAKEN = 13;
 /** After this a transaction we lost sight of can no longer land: its blockhash is too old. */
-const LANDING_MS = 90_000;
+export const LANDING_MS = 90_000;
+/** Where the clock sysvar keeps the unix time. */
+const CLOCK_TIME_AT = 32;
 /** What keepWaiting says when our match no longer holds its place in the queue. */
 export const DISPLACED = "displaced";
 
@@ -83,6 +85,19 @@ export class Client {
     this.purse = program.purseAddress(owner.publicKey);
   }
 
+  /** Unix seconds on the chain's clock. A phone's own clock may be minutes off. */
+  now() {
+    return Date.now() / 1000 + (this.skew ?? 0);
+  }
+
+  /** Learns how far this device's clock is from the chain's, once. */
+  async syncClock() {
+    if (this.skew !== undefined) return;
+
+    const clock = await this.base.getAccountInfo(SYSVAR_CLOCK_PUBKEY, "processed").catch(() => null);
+    if (clock) this.skew = Number(clock.data.readBigInt64LE(CLOCK_TIME_AT)) - Date.now() / 1000;
+  }
+
   /** What the purse can stake or pay out. */
   async balance() {
     const account = await this.base.getAccountInfo(this.purse, "confirmed");
@@ -104,7 +119,7 @@ export class Client {
 
     const held = program.sessionOf(account.data);
     return held.key.equals(this.session.publicKey)
-      && held.expiresAt > Date.now() / 1000
+      && held.expiresAt > this.now()
       && held.budget >= MIN_BUDGET;
   }
 
@@ -120,7 +135,7 @@ export class Client {
 
     const held = await this.base.getBalance(session);
     const gas = held < GAS_MIN ? GAS_TARGET - held : 0;
-    const expiresAt = Math.floor(Date.now() / 1000) + SESSION_SECONDS;
+    const expiresAt = Math.floor(this.now()) + SESSION_SECONDS;
     const instructions = [program.fund(owner, session, expiresAt, SESSION_BUDGET)];
     if (lamports > 0) instructions.push(transfer(owner, this.purse, lamports));
     if (gas > 0) instructions.push(transfer(owner, session, gas));
@@ -151,6 +166,7 @@ export class Client {
   }
 
   async open(address) {
+    await this.syncClock();
     this.forget();
     this.follow(new PublicKey(address));
     return this.refresh();
@@ -241,7 +257,7 @@ export class Client {
   /** Whether a delegated match has waited long enough to be taken back. */
   overdue() {
     const end = this.held?.endsAt;
-    return !!end && Date.now() / 1000 > end + program.RESCUE_MARGIN_SECONDS;
+    return !!end && this.now() > end + program.RESCUE_MARGIN_SECONDS;
   }
 
   load(data) {
@@ -268,8 +284,10 @@ export class Client {
       signature = await connection.sendRawTransaction(raw, { skipPreflight: true });
       for (let i = 0; i < 10; i++) {
         const [status] = (await connection.getSignatureStatuses([signature])).value;
-        if (status?.err) throw refusal(status.err);
-        if (status && status.confirmationStatus !== "processed") return signature;
+        const final = status && status.confirmationStatus !== "processed";
+        // An error in a block that is dropped is not a refusal yet.
+        if (final && status.err) throw refusal(status.err);
+        if (final) return signature;
         await pause(connection === this.er ? ER_POLL_MS : BASE_POLL_MS);
       }
     }
@@ -310,7 +328,8 @@ export class Client {
 
   /** Stakes on a new match, with the instructions `after` makes for its address in the same transaction. */
   async place(stake, after) {
-    const matchId = Date.now();
+    await this.syncClock();
+    const matchId = Math.round(this.now() * 1000);
     const session = this.session.publicKey;
     const match = program.matchAddress(this.purse, matchId);
     const instructions = [program.create(session, this.purse, match, matchId, stake), ...after(match)];
@@ -319,23 +338,38 @@ export class Client {
     // Follow it before the stake leaves: a transaction we lose sight of may still land.
     this.forget();
     this.follow(match);
-    this.placedAt = matchId;
+    this.placed();
     try {
       await this.onBase(...instructions);
     } catch (failure) {
-      if (failure.refused) this.forget();
+      if (!failure.refused) throw failure;
+
+      this.unplaced();
+      this.forget();
       throw failure;
     }
     await this.refresh();
     return this.until(() => !this.delegated, "new match");
   }
 
-  /** Refuses a new stake while the last one may still be on its way. */
+  /** A stake is about to leave for the match we follow. The page keeps its address for a reload. */
+  placed() {
+    this.placedAt = Date.now();
+    this.onPlaced?.(this.match);
+  }
+
+  /** The program refused the stake, so nothing is on its way. */
+  unplaced() {
+    this.placedAt = 0;
+    this.onPlaced?.(null);
+  }
+
+  /** Refuses to drop a match or stake again while the last stake may still be on its way. */
   async settleLast() {
-    if (!this.match || this.state || !this.placedAt) return;
+    if (!this.match || !this.placedAt || this.seat >= 0) return;
 
     await this.refresh();
-    if (this.state) throw new Error("Your last match just opened");
+    if (this.seat >= 0) throw new Error("Your match just opened");
     if (Date.now() - this.placedAt < LANDING_MS) throw new Error("Still checking your last stake. Try again in a minute");
   }
 
@@ -351,6 +385,7 @@ export class Client {
   }
 
   async readQueue(stake) {
+    await this.syncClock();
     const account = await this.base.getAccountInfo(program.queueAddress(stake), "confirmed");
     return account ? program.decodeQueue(account.data) : null;
   }
@@ -364,7 +399,7 @@ export class Client {
     const entry = await this.readQueue(stake);
     if (!entry) return null;
 
-    const age = Date.now() / 1000 - entry.at;
+    const age = this.now() - entry.at;
     const state = age < QUEUE_FRESH_SECONDS ? await this.waiting(entry.match) : null;
     return { ...entry, age, state };
   }
@@ -475,21 +510,37 @@ export class Client {
     if (!this.alone) return;
 
     await this.cancel();
+    if (!this.state?.settled) return;
+
+    await this.closeMatch().catch(() => {});
     await this.find(stake);
   }
 
   async join(validator) {
     const session = this.session.publicKey;
-    await this.onBase(
-      program.join(session, this.purse, this.match),
-      program.delegate(session, this.match, validator),
-    );
+    this.placed();
+    try {
+      await this.onBase(
+        program.join(session, this.purse, this.match),
+        program.delegate(session, this.match, validator),
+      );
+    } catch (failure) {
+      if (failure.refused) this.unplaced();
+      throw failure;
+    }
     await this.refresh();
     return this.until(() => this.delegated, "joining");
   }
 
   async cancel() {
-    await this.onBase(program.cancel(this.session.publicKey, this.match, this.state));
+    try {
+      await this.onBase(program.cancel(this.session.publicKey, this.match, this.state));
+    } catch (failure) {
+      await this.refresh();
+      // Someone joined first, so the match is on.
+      if (failure.refused && this.delegated) return this.state;
+      throw failure;
+    }
     return this.until(() => this.state.phase === Phase.FINISHED, "refund");
   }
 
@@ -581,10 +632,11 @@ export class Client {
     if (Date.now() - this.changedAt < STALLED_MS) return;
 
     const { phase, endsAt } = this.state;
+    if (phase === Phase.LOBBY && !this.delegated) return this.handOver();
     // A validator that stopped answering needs the rescue below instead.
     if (phase === Phase.LOBBY && this.delegated && !this.overdue()) return this.endUnstarted();
 
-    const over = endsAt > 0 && Date.now() / 1000 > endsAt;
+    const over = endsAt > 0 && this.now() > endsAt;
     if (!this.delegated) {
       // A validator asked for a match may return it unfinished.
       if (!over || phase === Phase.FINISHED) return;
@@ -602,11 +654,24 @@ export class Client {
   }
 
   /**
+   * A joiner delegates in the same transaction. One who did not is holding the match back,
+   * so do it for them, or take the stakes back once the program no longer allows it.
+   */
+  async handOver() {
+    const joined = !this.state.players[1].wallet.equals(PublicKey.default);
+    if (!joined || this.seat < 0) return;
+
+    this.changedAt = Date.now();
+    if (this.now() > this.state.deadline) return this.cancel();
+    await this.onBase(program.delegate(this.session.publicKey, this.match));
+  }
+
+  /**
    * Only the creator starts a match, and the crank only exists once it has. When the
    * creator never does, the deadline passes and anyone may end it in a draw.
    */
   async endUnstarted() {
-    const late = Date.now() / 1000 - this.state.deadline;
+    const late = this.now() - this.state.deadline;
     if (late < START_GRACE_SECONDS) return;
 
     this.changedAt = Date.now();

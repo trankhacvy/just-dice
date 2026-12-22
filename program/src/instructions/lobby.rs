@@ -11,7 +11,7 @@ use super::money::{
     MIN_STAKE,
 };
 use super::purse::{require_session, stake as stake_from};
-use super::{create_owned, is_player, lobby_deadline, now, require_signer, Error};
+use super::{create_owned, handover_deadline, is_player, lobby_deadline, now, require_signer, Error};
 use crate::state::{load, store, Meta, MATCH_LEN, MATCH_SEED};
 
 /// Data: match_id u64, stake u64, vs_bot u8.
@@ -101,7 +101,7 @@ pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
 
     meta.wallets[Seat::B as usize] = *purse.address();
     meta.sessions[Seat::B as usize] = *session.address();
-    meta.deadline = lobby_deadline()?;
+    meta.deadline = handover_deadline()?;
     store(match_account, &game, &meta)?;
 
     stake_from(purse, vault, meta.stake, MATCH_COST)

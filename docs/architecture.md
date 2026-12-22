@@ -139,6 +139,7 @@ sequenceDiagram
 | Failure | Detected by | Ends as |
 | --- | --- | --- |
 | No opponent | lobby deadline, 15 minutes | `cancel`, full refund |
+| Joined, not delegated | 60 seconds after the join | the creator's client delegates it, or `cancel`, full refund |
 | Delegated, never started | start deadline, 60 seconds for a queued match, 300 for an invited one | `claim_timeout`, `close`, `settle`: draw, both stakes back, no fee. No crank runs yet, so the client or backend must call it |
 | Match runs too long | `ends_at`, 90 minutes after delegation | draw. No move or oracle answer is accepted after it |
 | Player idle on their move | 60 second turn deadline | that player loses |
@@ -173,7 +174,9 @@ No server. One queue account per stake tier (0.05 and 0.1 SOL). The queue only n
 4. `enqueue` takes the entry only if the queue is empty, or names this match, or the entry is older than 2 minutes, or its match no longer waits. A match waits while it is open, alone and unsettled. A closed, delegated, joined or cancelled one does not. Else the error is `QueueTaken` (13).
 5. The client passes the match the entry names as the queued match. If the entry changed meanwhile, the call fails with `InvalidSeeds`, and the client reads again. The same holds when two players race.
 6. A waiting client calls `enqueue` again every minute. Each call moves the entry time and the match deadline by 15 minutes, so an abandoned match expires.
-7. Only the creator starts the match. If they are gone, it ends as a draw after 60 seconds. The joiner loses the match cost, not the stake.
+7. A joined match must be delegated within 60 seconds. `join` and `delegate` come in one transaction, so only someone holding the match back needs longer. The creator's client then delegates it, and after 60 seconds anyone can `cancel` it. Without this limit a joiner could wait until the creator left, and win on the timer.
+8. Only the creator starts the match. The client does it at once, or asks for a tap when the creator waited more than a minute, since they may have looked away. If nobody starts, it ends as a draw after 60 seconds, and both players lose the match cost, not the stake.
+9. A hidden page does not refresh its entry, because it cannot start a match.
 
 Only a creator's own session may enqueue, and only a stake in the tier list gets a queue, so nobody can make the house pay rent for endless queues. A tier queue is one write lock. It is far above what we expect. #25 measures it.
 

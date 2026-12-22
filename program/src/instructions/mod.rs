@@ -35,6 +35,9 @@ use crate::state::{Meta, MATCH_SEED};
 const TURN_SECONDS: u64 = 60;
 /// How long an open match waits for an opponent and a start.
 const LOBBY_SECONDS: u64 = 15 * 60;
+/// How long a joined match may wait to be delegated. `join` and `delegate` come in one
+/// transaction, so only someone holding the match back needs longer.
+const HANDOVER_SECONDS: u64 = 60;
 /// How long a delegated match waits for its creator to start it. A stranger from the queue
 /// has no reason to wait long.
 const QUEUED_START_SECONDS: u64 = 60;
@@ -192,6 +195,10 @@ fn next_deadline() -> Result<u64, ProgramError> {
 
 fn lobby_deadline() -> Result<u64, ProgramError> {
     Ok(now()?.saturating_add(LOBBY_SECONDS))
+}
+
+fn handover_deadline() -> Result<u64, ProgramError> {
+    Ok(now()?.saturating_add(HANDOVER_SECONDS))
 }
 
 /// The deadline of a delegated match that has not started yet.

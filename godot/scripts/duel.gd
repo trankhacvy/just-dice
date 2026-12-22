@@ -172,6 +172,8 @@ func _apply() -> void:
 		DuelTutor.active(state)]
 	if phase == Phase.FINISHED:
 		_show("result", key, _draw_result)
+	elif state.askStart and snap.busy == "":
+		_show("found", "", _draw_found)
 	elif snap.busy in ENTERING or state.joined and phase < Phase.DRAFT:
 		# Khoá cố định để xúc xắc không bị dựng lại giữa chừng.
 		_show("starting", "stuck" if _waiting > STUCK_SECONDS else "", _draw_starting)
@@ -272,7 +274,7 @@ func _automate(elapsed: float) -> void:
 	match phase:
 		Phase.LOBBY:
 			# Only the creator starts, and only before the deadline. Past it, anyone may end the match.
-			var may_start: bool = int(state.seat) == 0 and state.secondsLeft > 0
+			var may_start: bool = int(state.seat) == 0 and state.secondsLeft > 0 and not state.askStart
 			if state.joined and state.delegated and may_start:
 				action = "start"
 		Phase.FINISHED:
@@ -397,6 +399,18 @@ func _draw_finding() -> void:
 	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1140, 360, 90), func(): _run("cancel"))
 
 
+## A rival came after a long wait. The player may have looked away, so nothing starts without a tap.
+func _draw_found() -> void:
+	var state: Dictionary = snap.match
+	Audio.play(Audio.Sound.TURN)
+	_monster(Vector2(360, 860), 0.95)
+	DuelUi.label(_screen, "Rival\nfound!", Rect2(0, 130, 720, 190), 84, DuelUi.GOLD)
+	_coin_line(_screen, "%.2f pot" % (state.stake * 2), 336, 48, DuelUi.GOLD)
+	_status = DuelUi.label(_screen, "", Rect2(0, 900, 720, 50), 34, DuelUi.CREAM)
+	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 960, 460, 164), "START", 84,
+		func(): _run("start"))
+
+
 func _draw_waiting() -> void:
 	var state: Dictionary = snap.match
 	_monster(Vector2(360, 860), 0.95)
@@ -466,6 +480,9 @@ func _stake_coin(from: float, amount: float) -> void:
 
 ## Một dòng nói đang chờ gì. Cập nhật tại chỗ để đồng xu không bay lại.
 func _update_status() -> void:
+	if _screen_name == "found" and is_instance_valid(_status) and snap.match != null:
+		_status.text = "Start in %d s or the match is off" % int(snap.match.secondsLeft)
+		return
 	if _screen_name == "finding" and is_instance_valid(_status) and snap.match != null:
 		var waited := int(snap.match.queuedSeconds)
 		_status.text = ("Still looking  %d:%02d" if waited >= QUIET_SECONDS else "%d:%02d") % [waited / 60, waited % 60]

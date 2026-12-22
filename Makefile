@@ -37,7 +37,7 @@ check: test
 	@echo "check: passed"
 
 devnet:
-	cd web && for scenario in friend cancel refuse strangers waiting absent; do node test/devnet.mjs $$scenario || exit 1; done
+	cd web && for scenario in friend cancel refuse strangers waiting absent held; do node test/devnet.mjs $$scenario || exit 1; done
 
 $(DELEGATION_SO):
 	@mkdir -p $(dir $@)

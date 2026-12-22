@@ -1,11 +1,15 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { Client, DISPLACED } from "./client.js";
+import { Client, DISPLACED, LANDING_MS } from "./client.js";
 import { FakeClient } from "./fake.js";
-import { FEE_SHARE, MATCH_COST, Phase, STALL_SECONDS, WAITING } from "./protocol.js";
+import {
+  FEE_SHARE, INVITED_START_SECONDS, MATCH_COST, Phase, QUEUED_START_SECONDS, STALL_SECONDS, WAITING,
+} from "./protocol.js";
 import { connectWallet, listWallets, waitForWallet } from "./wallets.js";
 
 const BALANCE_MS = 4000;
+/** A creator who waited longer than this starts by hand. */
+const ASK_START_SECONDS = 60;
 /** Offer to collect by hand once the crank is this late. */
 const PAYOUT_LATE_MS = 8000;
 /** How long a reload waits for the remembered extension to register. */
@@ -114,12 +118,26 @@ function remember() {
   if (chain.match) localStorage.setItem(matchKey(), chain.match.toBase58());
 }
 
+// Saved before the stake leaves, so that a reload in between does not lose the match.
+chain.onPlaced = (match) => {
+  if (!match) return localStorage.removeItem(matchKey());
+
+  remember();
+  localStorage.setItem(storageKey("placed"), String(Date.now()));
+};
+
 async function resume() {
   const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
   const address = invite || saved;
   if (!address) return;
 
   await chain.open(address);
+  // The stake of a reload just now may still land: keep watching for it.
+  const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
+  if (saved === address && chain.seat < 0 && Date.now() - placedAt < LANDING_MS) {
+    chain.placedAt = placedAt;
+    return;
+  }
   if (!chain.state) return chain.forget();
 
   // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
@@ -128,6 +146,7 @@ async function resume() {
 }
 
 async function leave() {
+  await chain.settleLast();
   practice.forget();
   client = chain;
   localStorage.removeItem(matchKey());
@@ -200,7 +219,7 @@ function matchSnapshot() {
   if (!state) return null;
 
   const seat = client.seat;
-  const now = Math.floor(Date.now() / 1000);
+  const now = Math.floor(client.now());
   const late = now - state.deadline;
   // Past the end of the whole match anyone may claim, and it is a draw.
   const overTime = state.endsAt > 0 && now > state.endsAt;
@@ -208,6 +227,9 @@ function matchSnapshot() {
   const joined = state.vsBot || !state.players[1].wallet.equals(PublicKey.default);
 
   const id = client.match.toBase58();
+  // Whoever waited this long may have looked away. Starting without them would cost their stake.
+  const waited = state.deadline - (state.queued ? QUEUED_START_SECONDS : INVITED_START_SECONDS) - state.matchId / 1000;
+  const unstarted = joined && client.delegated && state.phase === Phase.LOBBY && !state.vsBot;
   // Lượt của bot không bao giờ hết hạn: không có gì để đòi.
   const botTurn = state.vsBot && state.turn === 1 && !WAITING.includes(state.phase);
 
@@ -217,10 +239,11 @@ function matchSnapshot() {
     seat,
     joined,
     delegated: client.delegated,
+    askStart: unstarted && seat === 0 && waited > ASK_START_SECONDS,
     stake: state.stake / LAMPORTS_PER_SOL,
     secondsLeft: Math.max(0, -late),
     // The match id is when the creator began to wait.
-    queuedSeconds: state.queued && !joined ? Math.max(0, Math.floor((Date.now() - state.matchId) / 1000)) : 0,
+    queuedSeconds: state.queued && !joined ? Math.max(0, Math.floor(client.now() - state.matchId / 1000)) : 0,
     canClaim: state.phase !== Phase.FINISHED && (overTime || (!botTurn && late > grace)),
     payoutLate: payoutLate(id, state),
     players: state.players.map((player) => ({ ...player, wallet: player.wallet.toBase58() })),
@@ -255,6 +278,8 @@ async function follow() {
   await client.nudge();
   await client.findPayout();
   // Our match lost its place in the queue: give it up and look again.
+  // A hidden page cannot start a match, so it lets its place go stale until it is seen again.
+  if (document.hidden) return;
   if ((await client.keepWaiting()) === DISPLACED) run("replace");
 }
 

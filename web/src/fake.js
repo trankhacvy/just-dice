@@ -1,7 +1,7 @@
 // Chain giả để thử giao diện: cùng giao diện với Client, luật chép từ program/rules.
 // ?fake bật; thêm &hp=20 cho trận ngắn, &broke cho ví rỗng, &invite cho màn được mời.
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
-import { KEEP, Phase } from "./protocol.js";
+import { INVITED_START_SECONDS, KEEP, Phase, QUEUED_START_SECONDS } from "./protocol.js";
 
 const Face = { BLANK: 0, SWORD: 1, MAGIC: 2, SHIELD: 3, HEAL: 4, POISON: 5, BOMB: 6 };
 const POWER = [0, 6, 4, 5, 8, 3, 0];
@@ -10,9 +10,6 @@ const WANTED = [1, 2, 5, 4, 3, 6];
 const MAX_HP = 60;
 const MAX_TURNS = 30;
 const TURN_SECONDS = 60;
-/** How long the creator has to start once someone joined. */
-const QUEUED_START_SECONDS = 60;
-const INVITED_START_SECONDS = 300;
 const TX_MS = 1500;
 const VRF_MS = 300;
 const RIVAL_MS = 1100;
@@ -134,6 +131,12 @@ export class FakeClient {
     await this.create(stake, false);
     this.state.queued = true;
   }
+
+  now() {
+    return Date.now() / 1000;
+  }
+
+  async settleLast() {}
 
   async keepWaiting() {
     return "";

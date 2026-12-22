@@ -2020,6 +2020,25 @@ fn lamports_sent_ahead_do_not_block_the_queue() {
 }
 
 #[test]
+fn a_joiner_cannot_hold_a_match_and_delegate_it_later() {
+    let mut duel = Duel::new();
+    duel.join().unwrap();
+    let validator = duel.svm.validator_identity();
+    let before = duel.balances();
+    duel.wait(61);
+
+    let error = duel.delegate(validator).unwrap_err();
+    assert!(error.contains("Custom(9)"), "{error}");
+
+    // Anyone may now refund it, so a match held back does not lock the stakes.
+    let bystander = Keypair::new();
+    duel.svm.airdrop(&bystander.pubkey(), LAMPORTS_PER_SOL).unwrap();
+    let accounts = [vec![AccountMeta::new(bystander.pubkey(), true)], duel.payout_accounts()].concat();
+    duel.send(Base, &bystander, CANCEL, &[], accounts).unwrap();
+    assert_eq!(duel.balances(), before.map(|held| held + STAKE + MATCH_COST));
+}
+
+#[test]
 fn only_the_creator_starts_the_match() {
     let mut duel = Duel::open();
     let joiner = duel.seats[1].session.insecure_clone();
