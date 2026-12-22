@@ -11,7 +11,7 @@ use super::money::{
     MIN_STAKE,
 };
 use super::purse::{require_session, stake as stake_from};
-use super::{create_owned, handover_deadline, is_player, lobby_deadline, now, require_signer, Error};
+use super::{create_owned, handover_deadline, lobby_deadline, now, require_signer, Error};
 use crate::state::{load, store, Meta, MATCH_LEN, MATCH_SEED};
 
 /// Data: match_id u64, stake u64, vs_bot u8.
@@ -107,8 +107,9 @@ pub fn join(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     stake_from(purse, vault, meta.stake, MATCH_COST)
 }
 
-/// Refunds a match still in the lobby on Solana. Either player may cancel, and
-/// anyone may once the deadline passes, so idle matches cannot lock money.
+/// Refunds a match still in the lobby on Solana. The creator may cancel, and anyone
+/// may once the deadline passes, so idle matches cannot lock money. A joiner may not
+/// before that: joining and cancelling at once would throw waiting players out for free.
 pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     let [signer, match_account, vault, wallet_a, wallet_b, _system_program] = accounts else {
         return Err(ProgramError::NotEnoughAccountKeys);
@@ -119,7 +120,7 @@ pub fn cancel(program_id: &Address, accounts: &[AccountView]) -> ProgramResult {
     if game.phase != Phase::Lobby {
         return Err(Error::WrongPhase.into());
     }
-    if !is_player(&meta, signer.address()) && now()? <= meta.deadline {
+    if !meta.controls(Seat::A, signer.address()) && now()? <= meta.deadline {
         return Err(Error::NotYourMove.into());
     }
 

@@ -126,37 +126,56 @@ chain.onPlaced = (match) => {
   localStorage.setItem(storageKey("placed"), String(Date.now()));
 };
 
-async function resume() {
-  const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
-  const address = invite || saved;
-  if (!address) return;
+/** The invite is used up. Left in the address, a reload would open it again. */
+function dropInvite() {
+  invite = "";
+  const url = new URL(location.href);
+  url.searchParams.delete("match");
+  history.replaceState(null, "", url);
+}
 
+/** Opens a match again if it is still ours to play, or ours to join. */
+async function reopen(address) {
   await chain.open(address);
-  // The stake of a reload just now may still land: keep watching for it.
-  const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
-  if (saved === address && chain.seat < 0 && Date.now() - placedAt < LANDING_MS) {
-    chain.placedAt = placedAt;
-    return;
-  }
-  if (!chain.state) return chain.forget();
-
   // Trận đã trả thưởng, hoặc của người khác và hết chỗ, thì không mở lại.
-  const full = !chain.state.players[1].wallet.equals(PublicKey.default);
-  if (chain.state.settled || (chain.seat < 0 && full)) chain.forget();
+  const full = chain.state && !chain.state.players[1].wallet.equals(PublicKey.default);
+  if (!chain.state || chain.state.settled || (chain.seat < 0 && full)) chain.forget();
+}
+
+async function resume() {
+  // Our own match comes before an invite: money is on it.
+  const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
+  if (saved) {
+    await chain.open(saved);
+    if (chain.seat >= 0 && !chain.state.settled) return;
+
+    // The stake of a reload just now may still land: keep watching for it.
+    const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);
+    if (chain.seat < 0 && Math.abs(Date.now() - placedAt) < LANDING_MS) {
+      chain.placedAt = placedAt;
+      return;
+    }
+    chain.forget();
+  }
+  if (invite) await reopen(invite);
 }
 
 async function leave() {
+  if (client === practice) {
+    practice.forget();
+    client = chain;
+    return;
+  }
   await chain.settleLast();
-  practice.forget();
-  client = chain;
   localStorage.removeItem(matchKey());
-  invite = "";
+  dropInvite();
   await chain.closeMatch().catch((failure) => console.warn(failure));
   chain.forget();
 }
 
 /** A free match against the bot. Nothing is staked and nothing leaves the browser. */
 async function startPractice() {
+  await chain.settleLast();
   practice.forget();
   client = practice;
   await practice.create(0, true);
@@ -178,7 +197,7 @@ const actions = {
   cashout: { label: "Check Phantom", run: paying(() => chain.cashOut()) },
   practice: { label: "Starting", run: startPractice },
   find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).finally(remember)) },
-  replace: { label: "Staking", run: paying(() => client.replace().finally(remember)) },
+  giveup: { label: "Refunding", run: paying(() => client.giveUp()) },
   challenge: { label: "Staking", run: paying((sol) => client.create(lamports(sol), false).finally(remember)) },
   join: { label: "Joining", run: paying(() => client.join().then(remember)) },
   cancel: { label: "Refunding", run: paying(() => client.cancel()) },
@@ -277,10 +296,9 @@ async function follow() {
 
   await client.nudge();
   await client.findPayout();
-  // Our match lost its place in the queue: give it up and look again.
   // A hidden page cannot start a match, so it lets its place go stale until it is seen again.
   if (document.hidden) return;
-  if ((await client.keepWaiting()) === DISPLACED) run("replace");
+  if ((await client.keepWaiting()) === DISPLACED) run("giveup");
 }
 
 async function watch() {

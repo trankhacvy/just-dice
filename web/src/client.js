@@ -18,7 +18,7 @@ const FIND_ROUNDS = 5;
 /** An entry this close to going stale is not joined: it may be gone before the join lands. */
 const FRESH_MARGIN_SECONDS = 10;
 /** A match nobody joined asks the queue again this often, so its entry stays fresh. */
-const ENQUEUE_EVERY_MS = 60_000;
+const ENQUEUE_EVERY_SECONDS = 60;
 /** The creator starts before the deadline. Others wait this long past it, then end the match. */
 const START_GRACE_SECONDS = 5;
 /** The program's errors for a match past its deadline, and for a queue that another player holds. */
@@ -370,7 +370,7 @@ export class Client {
 
     await this.refresh();
     if (this.seat >= 0) throw new Error("Your match just opened");
-    if (Date.now() - this.placedAt < LANDING_MS) throw new Error("Still checking your last stake. Try again in a minute");
+    if (Math.abs(Date.now() - this.placedAt) < LANDING_MS) throw new Error("Still checking your last stake. Try again in a minute");
   }
 
   /** The match at `address` if it still waits for a second player on Solana. */
@@ -449,7 +449,7 @@ export class Client {
     const own = entry.state.players[0].wallet.equals(this.purse);
     await this.open(entry.match);
     if (own) {
-      this.enqueuedAt = entry.at * 1000;
+      this.enqueuedAt = entry.at;
       return;
     }
     await this.join();
@@ -462,7 +462,7 @@ export class Client {
     await this.place(stake, (match) => [
       program.enqueue(session, match, stake, entry?.match ?? match),
     ]);
-    this.enqueuedAt = Date.now();
+    this.enqueuedAt = this.now();
   }
 
   /** Whether our own match waits in the queue with nobody in it. */
@@ -479,15 +479,15 @@ export class Client {
    * device slept.
    */
   async keepWaiting() {
-    if (!this.alone || Date.now() - this.enqueuedAt < ENQUEUE_EVERY_MS) return "";
+    if (!this.alone || this.now() - this.enqueuedAt < ENQUEUE_EVERY_SECONDS) return "";
 
     // Set first, so that a failure waits the same minute before trying again.
-    this.enqueuedAt = Date.now();
+    this.enqueuedAt = this.now();
     const { stake } = this.state;
     const entry = await this.readQueue(stake);
     // After a reload we do not know when we asked last: the queue does.
-    const lastAt = entry?.match.equals(this.match) ? entry.at * 1000 : 0;
-    if (Date.now() - lastAt < ENQUEUE_EVERY_MS) {
+    const lastAt = entry?.match.equals(this.match) ? entry.at : 0;
+    if (this.now() - lastAt < ENQUEUE_EVERY_SECONDS) {
       this.enqueuedAt = lastAt;
       return "";
     }
@@ -502,21 +502,18 @@ export class Client {
     return "";
   }
 
-  /** Gives up a match that lost its place, and looks for a player again. */
-  async replace() {
-    const { stake } = this.state;
+  /**
+   * Gives up a match that lost its place in the queue. It does not look for another one:
+   * the player may be away, and would lose a match that started without them.
+   */
+  async giveUp() {
     await this.refresh();
     // Someone joined while we were deciding: this match is the one to play.
-    if (!this.alone) return;
-
-    await this.cancel();
-    if (!this.state?.settled) return;
-
-    await this.closeMatch().catch(() => {});
-    await this.find(stake);
+    if (this.alone) await this.cancel();
   }
 
   async join(validator) {
+    await this.settleLast();
     const session = this.session.publicKey;
     this.placed();
     try {

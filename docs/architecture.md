@@ -55,7 +55,7 @@ The player trusts the rollup validator to run the program honestly. The program 
 | `withdraw` | Solana | owner | purse to owner | same |
 | `create`, `join` | Solana | session | stake from purse | plus match cost |
 | `enqueue` (20) | Solana | creator session | | puts the creator's waiting match in the queue of its stake, or refreshes its own entry. Moves no player money |
-| `cancel` | Solana | player, or anyone when late | refunds | same. The queue is not cleared: an entry whose match no longer waits counts as empty |
+| `cancel` | Solana | creator, or anyone when late | refunds | same. The queue is not cleared: an entry whose match no longer waits counts as empty |
 | `delegate` | Solana | player | house pays, through our own CPI, and sets `ends_at` | same, and sets the start deadline: 60 seconds for a queued match, 300 for an invited one |
 | `start` | rollup | creator session | either player | only the creator, before the start deadline |
 | `pick`, `roll`, `commit`, `retry` | rollup | session | play | same, no bot |

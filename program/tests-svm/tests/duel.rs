@@ -607,9 +607,9 @@ impl Duel {
     /// hand a delegated match back to the program, so this is the paid match it can hold.
     fn cancel_by_hand(&mut self) {
         self.join().unwrap();
-        let signer = self.seats[1].session.pubkey();
+        let signer = self.seats[0].session.pubkey();
         let accounts = [vec![AccountMeta::new(signer, true)], self.payout_accounts()].concat();
-        self.session_send(1, CANCEL, &[], accounts).unwrap();
+        self.session_send(0, CANCEL, &[], accounts).unwrap();
     }
 
     /// Closed by a bystander: only the house can receive the rent.
@@ -1243,9 +1243,15 @@ fn cancelling_before_the_match_refunds_both_stakes() {
     let (a, b) = (duel.seats[0].purse, duel.seats[1].purse);
     let before = [duel.balance(&a), duel.balance(&b)];
 
-    let signer = duel.seats[1].session.pubkey();
+    // The joiner may not: it would throw waiting players out for the price of a fee.
+    let joiner = duel.seats[1].session.pubkey();
+    let accounts = [vec![AccountMeta::new(joiner, true)], duel.payout_accounts()].concat();
+    let error = duel.session_send(1, CANCEL, &[], accounts).unwrap_err();
+    assert!(error.contains("Custom(2)"), "{error}");
+
+    let signer = duel.seats[0].session.pubkey();
     let accounts = [vec![AccountMeta::new(signer, true)], duel.payout_accounts()].concat();
-    duel.session_send(1, CANCEL, &[], accounts).unwrap();
+    duel.session_send(0, CANCEL, &[], accounts).unwrap();
 
     assert_eq!(duel.balance(&a) - before[0], STAKE + MATCH_COST);
     assert_eq!(duel.balance(&b) - before[1], STAKE + MATCH_COST);
