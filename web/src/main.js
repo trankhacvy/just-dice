@@ -146,8 +146,11 @@ async function resume() {
   // Our own match comes before an invite: money is on it.
   const saved = mode && !fake ? localStorage.getItem(matchKey()) : null;
   if (saved) {
-    await chain.open(saved);
-    if (chain.seat >= 0 && !chain.state.settled) return;
+    await chain.open(saved).catch((failure) => {
+      // The rollup did not answer. A match of ours stays open and is read again.
+      if (chain.seat < 0) throw failure;
+    });
+    if (chain.seat >= 0 && !chain.state?.settled) return;
 
     // The stake of a reload just now may still land: keep watching for it.
     const placedAt = Number(localStorage.getItem(storageKey("placed")) ?? 0);

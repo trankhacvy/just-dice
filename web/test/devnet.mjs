@@ -2,6 +2,7 @@
 // here asks for a payout: the crank has to.
 // Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|held|rescue-open|rescue-finish]
 // The queue of a stake is shared by everyone on devnet. A scenario that uses it leaves it dead.
+import "./steady-fetch.mjs";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -46,18 +47,6 @@ const SETTLED_WAIT_MS = 20_000;
 const RESCUE_POLL_MS = 60_000;
 const RESCUE_GIVE_UP_MS = 6 * 60 * 60 * 1000;
 const RESCUE_STATE_FILE = process.env.RESCUE_STATE ?? "/tmp/dice-duel-rescue.json";
-
-// Node reuses sockets the RPC has already closed. A signed transaction may be sent twice, so any request may.
-const plainFetch = globalThis.fetch;
-globalThis.fetch = async (...args) => {
-  for (let left = 3; ; left--) {
-    try {
-      return await plainFetch(...args);
-    } catch (failure) {
-      if (left === 0) throw failure;
-    }
-  }
-};
 
 const secret = JSON.parse(readFileSync(`${homedir()}/.config/solana/id.json`));
 const funder = Keypair.fromSecretKey(Uint8Array.from(secret));

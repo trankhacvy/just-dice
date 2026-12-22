@@ -267,8 +267,10 @@ export class Client {
   }
 
   get seat() {
-    if (!this.state) return -1;
-    return this.state.players.findIndex((player) => player.wallet.equals(this.purse));
+    // Solana still says who plays when the rollup cannot be read.
+    const state = this.state ?? this.held;
+    if (!state) return -1;
+    return state.players.findIndex((player) => player.wallet.equals(this.purse));
   }
 
   async send(connection, instructions, sign) {
@@ -366,6 +368,7 @@ export class Client {
 
   /** Refuses to drop a match or stake again while the last stake may still be on its way. */
   async settleLast() {
+    if (this.match && !this.state && this.seat >= 0) throw new Error("Your match is still loading");
     if (!this.match || !this.placedAt || this.seat >= 0) return;
 
     await this.refresh();
