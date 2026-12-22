@@ -404,6 +404,19 @@ for (const swap of [{ stake: 1e8 }, { guest: Keypair.generate().publicKey }, { q
   world.set(entry.toBase58(), { ...plain, guest: null, players: seats, ...swap });
   assert.equal((await a.queueEntry(5e7)).state, null);
 }
+// the match in the queue is gone by the time we open it: look again, and wait ourselves
+[a, b] = game();
+{
+  a.forget();
+  const gone = Keypair.generate().publicKey;
+  const seats = [{ wallet: b.purse }, { wallet: none }];
+  let looks = 0;
+  a.queueEntry = async () =>
+    looks++ ? null : { match: gone, at: clock, age: 1, state: { players: seats, stake: 5e7 } };
+  await a.find(5e7);
+  assert.equal(a.seat, 0);
+  assert.equal(staked(a), 1);
+}
 // the first read fails, and the link's key is still known afterwards
 [a, b] = game();
 {

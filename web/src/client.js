@@ -27,6 +27,7 @@ export const REMATCH_SECONDS = 60;
 export const MEET = "meet";
 export const EXPIRE = "expire";
 /** The program's errors for a match past its deadline, and for a queue that another player holds. */
+const WRONG_PHASE = 0;
 const TOO_LATE = 9;
 const QUEUE_TAKEN = 13;
 const SEAT_KEPT = 14;
@@ -717,6 +718,8 @@ export class Client {
   /** `stake` is what the player saw. The match may be another one by now, at the same address. */
   async join(stake, validator) {
     await this.settleLast();
+    // Someone sat down, or the match was taken back, between the look and this.
+    if (!this.state) throw refusal({ InstructionError: [0, { Custom: WRONG_PHASE }] });
     if (this.kept) throw refusal({ InstructionError: [0, { Custom: SEAT_KEPT }] });
     if (this.state.stake !== stake) throw refusal({ InstructionError: [0, { Custom: OTHER_STAKE }] });
 
