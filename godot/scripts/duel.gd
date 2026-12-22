@@ -164,9 +164,10 @@ func _apply() -> void:
 		_update_fight(state)
 	shown = state
 
-	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
+	var key := "%s|%d|%d|%d|%s|%s|%d|%d|%s|%s|%s|%s|%s|%s|%s|%s" % [state.id, int(state.turn), int(state.picksMade),
 		int(state.seat), state.joined, state.settled, picked, reroll, snap.busy, state.canClaim,
-		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling(), state.payoutLate, snap.payout]
+		_waiting > STUCK_SECONDS, _copied, _fight.is_rolling(), state.payoutLate, snap.payout,
+		DuelTutor.active(state)]
 	if phase == Phase.FINISHED:
 		_show("result", key, _draw_result)
 	elif snap.busy in ENTERING or state.joined and phase < Phase.DRAFT:
@@ -483,6 +484,9 @@ func _draw_draft() -> void:
 					_run("pick", [picked, die, slot])
 					picked = -1)
 
+	if DuelTutor.active(state):
+		DuelTutor.draft(_screen, state, me, armed)
+		return
 	DuelUi.link(_screen, "See their dice", Rect2(200, 1140, 320, 80), func(): _open_sheet(Sheet.RIVAL_DICE))
 
 
@@ -516,6 +520,9 @@ func _draw_fight() -> void:
 	var phase := int(state.phase)
 	var idle: bool = snap.busy == ""
 	_draw_chrome(state)
+	var tips := DuelTutor.active(state)
+	if tips and not _fight.is_rolling():
+		DuelTutor.fight(_screen, state, _me(state))
 
 	var main := load("res://assets/ui/button-roll.png")
 	if mine and phase == Phase.TURN_START and idle:
@@ -523,7 +530,7 @@ func _draw_fight() -> void:
 	if mine and phase == Phase.CHOOSING and idle and not _fight.is_rolling():
 		var verb := "KEEP" if reroll == KEEP else "REROLL"
 		DuelUi.button(_screen, main, Rect2(176, 990, 368, 136), verb, 70, func(): _run("commit", [reroll]))
-		if reroll == KEEP:
+		if reroll == KEEP and not tips:
 			DuelUi.label(_screen, "Tap a die to reroll it", Rect2(0, 658, 720, 44), 30, DuelUi.CREAM)
 
 	if int(state.seat) >= 0 and state.canClaim and not mine:
@@ -577,6 +584,12 @@ func _draw_result() -> void:
 			"COLLECT", 60, func(): _run("collect"))
 	_action(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 930, 460, 164),
 		"PLAY AGAIN", 60, func(): _run("leave"))
+	if state.vsBot:
+		DuelTutor.finish()
+	if state.vsBot and _guest():
+		DuelUi.link(_screen, "Ready to play for SOL? Log in", Rect2(130, 620, 460, 90), func():
+			_run("leave")
+			_open_sheet(Sheet.WALLET))
 	if state.settled and snap.payout != "" and snap.payout != "fake":
 		DuelUi.link(_screen, "View receipt", Rect2(180, 620, 360, 70), func():
 			_js("open", "https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
