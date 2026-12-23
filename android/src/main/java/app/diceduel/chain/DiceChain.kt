@@ -59,12 +59,17 @@ class DiceChain(godot: Godot) : GodotPlugin(godot) {
                 return true
             }
         }
-        view.loadUrl(PAGE)
+        view.loadUrl(PAGE + Invite.take()?.address.orEmpty())
         page = view
 
         // In the window but one pixel wide: the page then knows when the app is hidden.
         view.layoutParams = ViewGroup.LayoutParams(1, 1)
         return view
+    }
+
+    override fun onMainResume() {
+        val invite = Invite.take() ?: return
+        page?.evaluateJavascript(invite.script, null)
     }
 
     /** The library takes the lost focus as the sign that a wallet opened. This page never has focus. */

@@ -15,5 +15,23 @@
         <meta-data
             android:name="org.godotengine.plugin.v2.DiceChain"
             android:value="app.diceduel.chain.DiceChain" />
+
+        <!-- Invite links. The site is also named in assets/chain/index.html, and it names this app in
+             web/public/.well-known/assetlinks.json. -->
+        <activity
+            android:name="app.diceduel.chain.InviteActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="dice-duel.weship.workers.dev" />
+                <data android:path="/" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

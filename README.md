@@ -46,6 +46,10 @@ adb install -r build/android/dice-duel.apk
 
 It signs with any wallet app that has Mobile Wallet Adapter.
 
+Invite links open in the app. Android allows this only when the site lists the key that signed the
+APK, in `web/public/.well-known/assetlinks.json`. It holds the debug key now: add the release key
+before a release.
+
 UI testing without the chain: add `?fake`, plus `&hp=20` (short match), `&invite` or `&broke`.
 Two players on one machine: open the invite link with `&player=2`.
 

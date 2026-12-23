@@ -12,6 +12,9 @@ mkdir -p "$OUT"
 npx esbuild src/main.js --bundle --minify --format=iife --platform=browser \
   --define:global=window --outfile="$OUT/duel.js"
 
+# Lets Android open invite links in the app.
+cp -R public/. "$OUT/"
+
 # See src/engine.js.
 gzip -9 -n -c "$OUT/index.wasm" > "$OUT/index.wasm.bin"
 rm "$OUT/index.wasm"

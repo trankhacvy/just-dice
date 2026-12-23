@@ -191,6 +191,33 @@ function dropInvite() {
   history.replaceState(null, "", url);
 }
 
+/** Opens an invite link while the app runs. A page that loads with one takes it from its address. */
+async function visit(match, key) {
+  const same = chain.match?.toBase58() === match && client === chain;
+  const held = chain.guestKey ? writeKey(chain.guestKey) : "";
+  // A link without its key may come first, and the full one after it.
+  if (same && (chain.seat >= 0 || held === key)) return;
+
+  const placed = chain.match && (chain.seat >= 0 || chain.placedAt);
+  if (placed && !chain.state?.settled) throw new Error("Finish your match first, then open the link again");
+
+  if (client === practice) await leave();
+  if (chain.match) await leave();
+
+  invite = match;
+  inviteKey = readKey(key);
+  await reopen(match);
+  checkInvite();
+}
+
+/** Says so when an invite leads nowhere. */
+function checkInvite() {
+  if (!invite || chain.match) return;
+
+  dropInvite();
+  throw new Error("This invite is no longer open");
+}
+
 /** Opens a match again if it is still ours to play, or ours to join. */
 async function reopen(address) {
   await chain.open(address, inviteKey);
@@ -271,6 +298,7 @@ const actions = {
   retry: { label: "Asking the oracle again", run: () => client.retry() },
   claim: { label: "Claiming timeout", run: () => client.claim() },
   collect: { label: "Paying out", run: paying(() => client.collect()) },
+  visit: { label: "Opening the invite", run: visit },
   refresh: { label: "Reloading", run: () => client.refresh() },
   leave: { label: "", run: leave },
 };
@@ -419,9 +447,16 @@ async function restore() {
 // The full link pasted over one without its key changes only the hash, which loads nothing.
 window.addEventListener("hashchange", () => location.hash.startsWith(KEY_TAG) && location.reload());
 
+/** The Android app calls this. A link that comes while a command runs waits for it. */
+function visitLater(match, key) {
+  if (busy) return setTimeout(visitLater, REFRESH_MS, match, key);
+  run("visit", match, key);
+}
+
 window.duel = {
   snapshot,
   run,
+  visit: visitLater,
   copy: (text) => navigator.clipboard?.writeText(text),
   open: (url) => window.open(url, "_blank"),
 };
@@ -429,6 +464,7 @@ window.duel = {
 // Giữ khoá trong lúc khôi phục để không lệnh nào chạy bằng nhầm ví.
 busy = "Loading";
 restore()
+  .then(checkInvite)
   .catch((failure) => (error = explain(failure)))
   .finally(() => (busy = ""));
 watch();
