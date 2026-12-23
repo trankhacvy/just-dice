@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Dice Duel chain client</title>
+<script>window.DUEL_SITE = "https://dice-duel.weship.workers.dev/";</script>
+<script src="duel.js"></script>
+<script>
+  // The game reads the last published state, so its frame never waits for this page.
+  const PUBLISH_MS = 100;
+  let last = "";
+  setInterval(() => {
+    const next = duel.snapshot();
+    if (next !== last) duelHost.publish((last = next));
+  }, PUBLISH_MS);
+</script>

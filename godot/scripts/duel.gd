@@ -87,21 +87,15 @@ func _process(delta: float) -> void:
 
 
 func _read() -> bool:
-	if not OS.has_feature("web"):
-		return false
-	var raw = JavaScriptBridge.eval("window.duel ? window.duel.snapshot() : ''", true)
-	if raw == null or raw == "":
+	var raw := DuelBridge.snapshot()
+	if raw == "":
 		return false
 	snap = JSON.parse_string(raw)
 	return true
 
 
 func _run(action: String, args := []) -> void:
-	JavaScriptBridge.eval("window.duel.run(...%s)" % JSON.stringify([action] + args), true)
-
-
-func _js(method: String, text: String) -> void:
-	JavaScriptBridge.eval("window.duel.%s(%s)" % [method, JSON.stringify(text)], true)
+	DuelBridge.run(action, args)
 
 
 ## Xoá và vẽ lại một lớp khi khoá của nó đổi.
@@ -405,7 +399,7 @@ func _draw_finding() -> void:
 	if quiet:
 		DuelUi.button(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 960, 460, 164),
 			"LINK COPIED" if _copied else "INVITE A FRIEND", 46, func():
-				_js("copy", snap.invite)
+				DuelBridge.copy(snap.invite)
 				_copied = true)
 	else:
 		_loader(_screen, Vector2(360, 1010), 13)
@@ -461,7 +455,7 @@ func _draw_waiting() -> void:
 	_coin_line(_screen, "%.2f pot" % (state.stake * 2), 360, 48, DuelUi.GOLD)
 	DuelUi.button(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 920, 460, 164),
 		"LINK COPIED" if _copied else "COPY INVITE", 54, func():
-			_js("copy", snap.invite)
+			DuelBridge.copy(snap.invite)
 			_copied = true)
 	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1120, 360, 80), func(): _run("cancel"))
 
@@ -720,7 +714,7 @@ func _draw_result() -> void:
 			_open_sheet(Sheet.WALLET))
 	if state.settled and snap.payout != "" and snap.payout != "fake":
 		DuelUi.link(_screen, "View receipt", Rect2(180, 620, 360, 70), func():
-			_js("open", "https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
+			DuelBridge.open("https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
 
 
 ## The way on from a result: another match with the same rival, another practice, or home.

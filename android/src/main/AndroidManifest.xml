@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Lets the app see the wallet apps on the phone. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="solana-wallet" />
+        </intent>
+    </queries>
+
+    <application android:networkSecurityConfig="@xml/dice_chain_network">
+        <meta-data
+            android:name="org.godotengine.plugin.v2.DiceChain"
+            android:value="app.diceduel.chain.DiceChain" />
+    </application>
+</manifest>

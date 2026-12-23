@@ -20,6 +20,8 @@ const ASK_START_SECONDS = 60;
 const PAYOUT_LATE_MS = 8000;
 /** How long a reload waits for the remembered extension to register. */
 const WALLET_WAIT_MS = 1500;
+/** Where an invite opens. The Android app is no web page, so it names the site. */
+const SHARE_PAGE = window.DUEL_SITE ?? `${location.origin}${location.pathname}`;
 
 // ?player=2 tách khoá, để thử hai người chơi trên cùng một trình duyệt.
 const params = new URLSearchParams(location.search);
@@ -369,7 +371,7 @@ function snapshot() {
     feeShare: FEE_SHARE,
     payout: client.payout,
     invite: client.match && !client.state?.vsBot
-      ? `${location.origin}${location.pathname}?match=${client.match.toBase58()}${client.guestKey ? KEY_TAG + writeKey(client.guestKey) : ""}`
+      ? `${SHARE_PAGE}?match=${client.match.toBase58()}${client.guestKey ? KEY_TAG + writeKey(client.guestKey) : ""}`
       : "",
     match: matchSnapshot(),
   });

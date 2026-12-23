@@ -8,3 +8,7 @@ program/tests-svm/fixtures/
 .claude/settings.local.json
 .DS_Store
 web/demo-bank.json
+.gradle/
+godot/android/
+godot/addons/dice_chain/bin/
+android/src/main/assets/chain/duel.js

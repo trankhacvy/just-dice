@@ -57,7 +57,7 @@ static func _welcome(card: Control, duel: Control) -> void:
 	var wallet := _wallet_name(duel)
 	duel._action(card, load(BLUE), Rect2(90, 350, 500, 150), "USE " + wallet.to_upper(), 52, func():
 		if duel.snap.wallets.is_empty():
-			duel._js("open", PHANTOM_URL)
+			DuelBridge.open(PHANTOM_URL)
 			return
 		duel._run("signin", [wallet]))
 
