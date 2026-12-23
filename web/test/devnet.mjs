@@ -2,7 +2,7 @@
 // here asks for a payout: the crank has to.
 // Usage: node test/devnet.mjs [friend|abandon|cancel|refuse|strangers|waiting|absent|held|rematch|rematch-race|rematch-timeout|rescue-open|rescue-finish]
 // The queue of a stake is shared by everyone on devnet. A scenario that uses it leaves it dead.
-import "./steady-fetch.mjs";
+import "../src/steady-fetch.js";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";

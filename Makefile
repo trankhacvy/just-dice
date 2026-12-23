@@ -33,7 +33,7 @@ test: $(DELEGATION_SO)
 # Godot exits 0 on a script error, so the log is searched.
 check: test
 	@mkdir -p build
-	cd web && node test/matches.mjs
+	cd web && node test/matches.mjs && node test/wallet-app.mjs
 	@cd web && npm run build > ../$(LOG) 2>&1 || { tail -20 ../$(LOG); echo "check: build failed"; exit 1; }
 	@if grep -E 'SCRIPT ERROR|Parse Error|Compile Error|✘' $(LOG); then echo "check: build has errors"; exit 1; fi
 # The export does not parse every script, so load them as the game does.

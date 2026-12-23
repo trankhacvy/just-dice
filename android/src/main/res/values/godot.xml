@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Stand-ins for what the Godot build defines, so that splash.xml links. The app replaces them. -->
+<resources>
+    <drawable name="splash_icon">#00000000</drawable>
+    <style name="GodotAppMainTheme" parent="@android:style/Theme.DeviceDefault.NoActionBar" />
+</resources>

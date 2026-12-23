@@ -25,6 +25,7 @@ The design is in [docs/architecture.md](docs/architecture.md). `make check` runs
 | `program/` | Pinocchio program and rules |
 | `web/` | wallet and chain client, devnet test |
 | `godot/` | the game (`scenes/duel.tscn`) |
+| `android/` | Godot plugin that runs the chain client and wallet apps |
 
 ```sh
 cd web && npm i && npm run build          # needs Godot 4.8 and its web export templates
@@ -35,6 +36,15 @@ Open http://localhost:8765 and press PRACTICE to play the bot with no wallet, or
 
 Coins sit in a per-player account of the program (the purse). The player approves once;
 a key in the browser then stakes from it without prompts. Only the owner can cash out.
+
+The Android app needs the Android SDK, a JDK and the Godot Android templates:
+
+```sh
+ANDROID_HOME=~/Library/Android/sdk android/build.sh
+adb install -r build/android/dice-duel.apk
+```
+
+It signs with any wallet app that has Mobile Wallet Adapter.
 
 UI testing without the chain: add `?fake`, plus `&hp=20` (short match), `&invite` or `&broke`.
 Two players on one machine: open the invite link with `&player=2`.

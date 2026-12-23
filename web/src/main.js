@@ -1,10 +1,12 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import "./engine.js";
+import "./steady-fetch.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import {
   Client, DISPLACED, EXPIRE, LANDING_MS, MEET, REMATCH_SECONDS, SESSION_BUDGET, SESSION_SECONDS,
 } from "./client.js";
+import { explain } from "./errors.js";
 import { FakeClient } from "./fake.js";
 import {
   FEE_SHARE, INVITED_START_SECONDS, MATCH_COST, Phase, QUEUED_START_SECONDS, STALL_SECONDS, WAITING,
@@ -248,11 +250,11 @@ const paying = (step) => async (...args) => {
 const lamports = (sol) => Math.round(sol * LAMPORTS_PER_SOL);
 
 const actions = {
-  signin: { label: "Check Phantom", run: (name) => signIn(name) },
+  signin: { label: "Check your wallet", run: (name) => signIn(name) },
   account: { label: "Switching account", run: (owner) => useAccount("wallet", owner) },
   logout: { label: "Logging out", run: logOut },
-  add: { label: "Check Phantom", run: paying((sol) => chain.fund(lamports(sol))) },
-  cashout: { label: "Check Phantom", run: paying(() => chain.cashOut()) },
+  add: { label: "Check your wallet", run: paying((sol) => chain.fund(lamports(sol))) },
+  cashout: { label: "Check your wallet", run: paying(() => chain.cashOut()) },
   practice: { label: "Starting", run: startPractice },
   find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).finally(remember)) },
   giveup: { label: "Refunding", run: paying(() => client.giveUp()) },
@@ -282,7 +284,7 @@ async function run(name, ...args) {
     await action.run(...args);
   } catch (failure) {
     console.error(name, failure);
-    error = failure.message ?? String(failure);
+    error = explain(failure);
     await client.refresh().catch(() => {});
   }
   busy = "";
@@ -427,7 +429,7 @@ window.duel = {
 // Giữ khoá trong lúc khôi phục để không lệnh nào chạy bằng nhầm ví.
 busy = "Loading";
 restore()
-  .catch((failure) => (error = failure.message))
+  .catch((failure) => (error = explain(failure)))
   .finally(() => (busy = ""));
 watch();
 watchBalance();

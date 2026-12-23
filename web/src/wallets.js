@@ -1,6 +1,7 @@
 // Ví extension theo Wallet Standard: Phantom, Solflare, Backpack đều tự đăng ký, không cần code riêng.
 import { getWallets } from "@wallet-standard/app";
 import { PublicKey, Transaction } from "@solana/web3.js";
+import { WALLET_APP, askWalletApp } from "./wallet-app.js";
 
 const CHAIN = "solana:devnet";
 const CONNECT = "standard:connect";
@@ -18,6 +19,8 @@ const usable = (wallet) =>
 const find = (name) => registry.get().find((wallet) => wallet.name === name && usable(wallet));
 
 export const listWallets = () => [...new Set(registry.get().filter(usable).map((wallet) => wallet.name))];
+
+const ask = (wallet, request) => (wallet.name === WALLET_APP ? askWalletApp(request) : request());
 
 /** An extension may register after the page script runs. */
 export function waitForWallet(name, ms) {
@@ -41,11 +44,11 @@ function signer(wallet, account) {
     publicKey: new PublicKey(account.address),
     sign: async (transaction) => {
       const unsigned = transaction.serialize({ requireAllSignatures: false, verifySignatures: false });
-      const [{ signedTransaction }] = await wallet.features[SIGN].signTransaction({
+      const [{ signedTransaction }] = await ask(wallet, () => wallet.features[SIGN].signTransaction({
         account,
         chain: CHAIN,
         transaction: new Uint8Array(unsigned),
-      });
+      }));
       return Transaction.from(signedTransaction);
     },
   };
@@ -59,7 +62,11 @@ export async function connectWallet(name, { silent = false, onChange }) {
   const wallet = find(name);
   if (!wallet) throw new Error(`${name} is not installed`);
 
-  const { accounts } = await wallet.features[CONNECT].connect({ silent });
+  const { accounts } = await ask(wallet, () => wallet.features[CONNECT].connect({ silent })).catch(async (failure) => {
+    // Drops a request the player walked away from, or the next one would wait for it.
+    await wallet.features[DISCONNECT]?.disconnect();
+    throw failure;
+  });
   const account = accounts[0];
   if (!account) throw new Error(`${name} did not share an account`);
 

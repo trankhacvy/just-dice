@@ -9,8 +9,8 @@ Sections marked **today** describe the code on this branch. Sections marked **v2
 ```mermaid
 flowchart TB
   subgraph Client
-    G[Godot game] -- window.duel --> J[JS client]
-    A[Android app for Seeker] --> G
+    G[Godot game on web] -- window.duel --> J[JS client]
+    A[Godot game on Android] -- DiceChain plugin, hidden page --> J
   end
   J -- lobby, money --> S[(Solana: program)]
   J -- moves --> E[(Ephemeral Rollup: same program)]
@@ -224,7 +224,7 @@ Validator and VRF queue addresses differ per cluster. They move from code consta
 | Matchmaking server | none | a queue account is enough |
 | Backend | yes, read only | leaderboard and push need one |
 | UI | keep Godot | it works and exports to web and Android |
-| Android wrapper or native export | open | #13 tests both |
+| Android | native Godot export, JS client in a hidden page | the game draws without a browser, and both builds share one client and one queue |
 | Bot on chain | remove | staked bots can be farmed, free ones drain the house |
 
 ## Open

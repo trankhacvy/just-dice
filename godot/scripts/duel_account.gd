@@ -7,6 +7,8 @@ enum View { MAIN, ADD, CASH_OUT }
 const AMOUNTS := [0.1, 0.5, 1.0]
 const GREEN := "res://assets/ui/shop/button-green.png"
 const BLUE := "res://assets/ui/shop/button-blue.png"
+## Mobile Wallet Adapter speaks for every wallet app and does not name the one that answered.
+const WALLET_APP := "Mobile Wallet Adapter"
 const PHANTOM_URL := "https://phantom.com/download"
 
 ## Title and reason, by why this device may not stake (Lapse in web/src/client.js).
@@ -55,7 +57,7 @@ static func _title(card: Control, text: String) -> void:
 static func _welcome(card: Control, duel: Control) -> void:
 	_title(card, "Log in to play for SOL")
 	var wallet := _wallet_name(duel)
-	duel._action(card, load(BLUE), Rect2(90, 350, 500, 150), "USE " + wallet.to_upper(), 52, func():
+	duel._action(card, load(BLUE), Rect2(90, 350, 500, 150), "OPEN WALLET" if wallet == WALLET_APP else "USE " + wallet.to_upper(), 52, func():
 		if duel.snap.wallets.is_empty():
 			DuelBridge.open(PHANTOM_URL)
 			return
@@ -102,7 +104,7 @@ static func _coins(card: Control, sol: float, y: float) -> void:
 static func _balance(card: Control, duel: Control) -> void:
 	_title(card, "Your coins")
 	_coins(card, duel.snap.wallet.sol, 200)
-	DuelUi.label(card, duel.snap.account.name + " " + _short(duel.snap.wallet.address), Rect2(0, 300, 680, 40), 30, DuelUi.DIM)
+	DuelUi.label(card, _holder(duel, "Wallet") + " " + _short(duel.snap.wallet.address), Rect2(0, 300, 680, 40), 30, DuelUi.DIM)
 	DuelUi.button(card, load(GREEN), Rect2(50, 400, 280, 130), "ADD", 48, func(): view = View.ADD)
 	DuelUi.button(card, load(BLUE), Rect2(350, 400, 280, 130), "CASH OUT", 44, func(): view = View.CASH_OUT)
 	DuelUi.link(card, "Log out", Rect2(190, 590, 300, 60), func(): duel._run("logout"))
@@ -116,7 +118,7 @@ static func _add(card: Control, duel: Control, title: String) -> void:
 		var option := DuelUi.button(card, load("res://assets/ui/shop/frame-price.png"),
 			Rect2(52 + i * 198, 230, 180, 96), str(value).trim_suffix(".0"), 44, func(): amount = value)
 		option.modulate = Color.WHITE if on else Color(0.5, 0.45, 0.45)
-	DuelUi.label(card, "You have %.2f SOL in %s" % [duel.snap.account.pocket, duel.snap.account.name], Rect2(0, 340, 680, 40), 30,
+	DuelUi.label(card, "You have %.2f SOL in %s" % [duel.snap.account.pocket, _holder(duel)], Rect2(0, 340, 680, 40), 30,
 		DuelUi.DIM)
 	_limits(card, duel, 384)
 	duel._action(card, load(GREEN), Rect2(140, 440, 400, 140), "ADD %s SOL" % str(amount).trim_suffix(".0"), 48, func():
@@ -133,11 +135,16 @@ static func _add(card: Control, duel: Control, title: String) -> void:
 static func _cash_out(card: Control, duel: Control) -> void:
 	_title(card, "Cash out")
 	_coins(card, duel.snap.wallet.sol, 220)
-	DuelUi.label(card, "goes back to your " + duel.snap.account.name, Rect2(0, 320, 680, 40), 32, DuelUi.DIM)
+	DuelUi.label(card, "goes back to " + _holder(duel), Rect2(0, 320, 680, 40), 32, DuelUi.DIM)
 	duel._action(card, load(GREEN), Rect2(140, 440, 400, 140), "CASH OUT", 52, func():
 		view = View.MAIN
 		duel._run("cashout"))
 	DuelUi.link(card, "Back", Rect2(190, 610, 300, 60), func(): view = View.MAIN)
+
+
+static func _holder(duel: Control, unnamed := "your wallet") -> String:
+	var name: String = duel.snap.account.name
+	return unnamed if name == WALLET_APP else name
 
 
 static func _short(address: String) -> String:

@@ -13,6 +13,10 @@ config_version=5
 config/name="Dice Duel"
 run/main_scene="res://scenes/duel.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://assets/icon/icon.png"
+boot_splash/bg_color=Color(0.137, 0.078, 0.18, 1)
+boot_splash/image="res://assets/icon/boot.png"
+boot_splash/stretch_mode=0
 
 [autoload]
 
@@ -26,12 +30,16 @@ window/size/viewport_height=1280
 window/size/window_width_override=405
 window/size/window_height_override=720
 window/stretch/mode="canvas_items"
-window/stretch/aspect="keep"
+window/stretch/aspect="keep_width"
 window/handheld/orientation=1
 
 [editor_plugins]
 
 enabled=PackedStringArray("res://addons/dice_chain/plugin.cfg")
+
+[gui]
+
+theme/custom_font="res://assets/ui/font.tres"
 
 [physics]
 

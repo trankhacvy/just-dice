@@ -24,6 +24,8 @@ android {
 
 dependencies {
     compileOnly("org.godotengine:godot:4.8.0.stable")
+    // For splash.xml. The Godot build brings its own to the app.
+    implementation("androidx.core:core-splashscreen:1.0.1")
     // Also listed in godot/addons/dice_chain/export.gd, which adds it to the app.
     implementation("androidx.webkit:webkit:1.14.0")
 }
