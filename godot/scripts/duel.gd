@@ -27,6 +27,7 @@ var reroll := KEEP
 var sheet := Sheet.NONE
 var inspected := 0
 
+var _backdrop: TextureRect
 var _fight: DuelFight
 var _screen := Control.new()
 var _status: Label
@@ -49,12 +50,11 @@ func _ready() -> void:
 	skin.default_font = load("res://assets/ui/font.tres")
 	theme = skin
 
-	var base := ColorRect.new()
-	base.color = Color(0.075, 0.047, 0.035)
-	base.size = Vector2(720, 1280)
-	add_child(base)
-	DuelUi.picture(self, load("res://assets/ui/background.png"), Rect2(0, 0, 720, 1280),
+	_backdrop = DuelUi.picture(self, load("res://assets/ui/background.png"), Rect2(Vector2.ZERO, DuelUi.STAGE),
 		TextureRect.STRETCH_KEEP_ASPECT_COVERED)
+	set_anchors_preset(PRESET_TOP_LEFT)
+	get_viewport().size_changed.connect(_fit)
+	_fit()
 
 	_fight = DuelFight.new()
 	_fight.visible = false
@@ -66,6 +66,15 @@ func _ready() -> void:
 	for layer in [_screen, _sheet, _toast]:
 		layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		add_child(layer)
+
+
+## Centres the stage. The backdrop fills what a taller phone adds.
+func _fit() -> void:
+	var view := get_viewport_rect().size
+	size = DuelUi.STAGE
+	position = ((view - DuelUi.STAGE) / 2).floor()
+	_backdrop.position = -position
+	_backdrop.size = view
 
 
 func _process(delta: float) -> void:
@@ -87,21 +96,15 @@ func _process(delta: float) -> void:
 
 
 func _read() -> bool:
-	if not OS.has_feature("web"):
-		return false
-	var raw = JavaScriptBridge.eval("window.duel ? window.duel.snapshot() : ''", true)
-	if raw == null or raw == "":
+	var raw := DuelBridge.snapshot()
+	if raw == "":
 		return false
 	snap = JSON.parse_string(raw)
 	return true
 
 
 func _run(action: String, args := []) -> void:
-	JavaScriptBridge.eval("window.duel.run(...%s)" % JSON.stringify([action] + args), true)
-
-
-func _js(method: String, text: String) -> void:
-	JavaScriptBridge.eval("window.duel.%s(%s)" % [method, JSON.stringify(text)], true)
+	DuelBridge.run(action, args)
 
 
 ## Xoá và vẽ lại một lớp khi khoá của nó đổi.
@@ -405,7 +408,7 @@ func _draw_finding() -> void:
 	if quiet:
 		DuelUi.button(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 960, 460, 164),
 			"LINK COPIED" if _copied else "INVITE A FRIEND", 46, func():
-				_js("copy", snap.invite)
+				DuelBridge.copy(snap.invite)
 				_copied = true)
 	else:
 		_loader(_screen, Vector2(360, 1010), 13)
@@ -461,7 +464,7 @@ func _draw_waiting() -> void:
 	_coin_line(_screen, "%.2f pot" % (state.stake * 2), 360, 48, DuelUi.GOLD)
 	DuelUi.button(_screen, load("res://assets/ui/button-roll.png"), Rect2(130, 920, 460, 164),
 		"LINK COPIED" if _copied else "COPY INVITE", 54, func():
-			_js("copy", snap.invite)
+			DuelBridge.copy(snap.invite)
 			_copied = true)
 	DuelUi.link(_screen, "Cancel and refund", Rect2(180, 1120, 360, 80), func(): _run("cancel"))
 
@@ -559,11 +562,7 @@ func _draw_draft() -> void:
 	var mine := int(state.turn) == int(state.seat)
 	var open: bool = mine and snap.busy == ""
 
-	var veil := ColorRect.new()
-	veil.color = Color(0.05, 0.02, 0.03, 0.55)
-	veil.size = Vector2(720, 1280)
-	veil.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_screen.add_child(veil)
+	DuelUi.veil(_screen, Color(0.05, 0.02, 0.03, 0.55)).mouse_filter = Control.MOUSE_FILTER_IGNORE
 
 	var art := "player" if mine else "enemy"
 	DuelUi.picture(_screen, load("res://assets/ui/banner-%s.png" % art), Rect2(175, 30, 370, 104))
@@ -686,10 +685,7 @@ func _draw_result() -> void:
 		title = "NO ANSWER" if state.rematch.unanswered else "CANCELLED"
 		amount = "Stake returned"
 
-	var veil := ColorRect.new()
-	veil.color = Color(0, 0, 0, 0.86)
-	veil.size = Vector2(720, 1280)
-	_screen.add_child(veil)
+	DuelUi.veil(_screen, Color(0, 0, 0, 0.86))
 	DuelUi.label(_screen, title, Rect2(0, 310, 720, 160), 136 if state.joined else 100,
 		DuelUi.GOLD if won else DuelUi.CREAM)
 	var staked: bool = not state.vsBot
@@ -720,7 +716,7 @@ func _draw_result() -> void:
 			_open_sheet(Sheet.WALLET))
 	if state.settled and snap.payout != "" and snap.payout != "fake":
 		DuelUi.link(_screen, "View receipt", Rect2(180, 620, 360, 70), func():
-			_js("open", "https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
+			DuelBridge.open("https://explorer.solana.com/tx/%s?cluster=devnet" % snap.payout))
 
 
 ## The way on from a result: another match with the same rival, another practice, or home.
@@ -777,12 +773,9 @@ func _draw_sheet() -> void:
 func _build_sheet() -> void:
 	if sheet == Sheet.NONE:
 		return
-	var veil := ColorRect.new()
-	veil.color = Color(0, 0, 0, 0.7)
-	veil.size = Vector2(720, 1280)
-	_sheet.add_child(veil)
+	DuelUi.veil(_sheet, Color(0, 0, 0, 0.7))
 	# Bấm ra ngoài là đóng.
-	DuelUi.hit(_sheet, Rect2(0, 0, 720, 1280), func(): _open_sheet(Sheet.NONE))
+	DuelUi.hit(_sheet, DuelUi.BLEED, func(): _open_sheet(Sheet.NONE))
 	var card := DuelUi.panel(_sheet, Rect2(20, 250, 680, 780), DuelUi.box(DuelUi.INK, Color(0.6, 0.45, 0.2), 5, 24))
 	DuelUi.link(card, "x", Rect2(590, 10, 80, 80), func(): _open_sheet(Sheet.NONE), 52)
 	match sheet:
@@ -837,12 +830,17 @@ func _build_dice(card: Control) -> void:
 # ---------- báo lỗi ----------
 
 func _draw_toast() -> void:
-	_redraw(_toast, snap.error, func():
+	var playing: bool = snap.match != null
+	_redraw(_toast, "%s|%s" % [snap.error, playing] if snap.error != "" else "", func():
 		if snap.error == "":
 			return
 		var bar := DuelUi.panel(_toast, Rect2(20, 1180, 680, 84), DuelUi.box(DuelUi.INK, DuelUi.BAD, 4))
 		var text := DuelUi.label(bar, snap.error, Rect2(20, 0, 500, 84), 24, DuelUi.CREAM, HORIZONTAL_ALIGNMENT_LEFT)
 		text.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-		DuelUi.link(bar, "RETRY", Rect2(540, 6, 130, 72), func():
+		text.max_lines_visible = 2
+		text.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		text.size = Vector2(500, 84)
+		# In a match this makes the automatic move again. Elsewhere it only closes the message.
+		DuelUi.link(bar, "RETRY" if playing else "OK", Rect2(540, 6, 130, 72), func():
 			_tried = {}
 			_run("refresh"), 34))

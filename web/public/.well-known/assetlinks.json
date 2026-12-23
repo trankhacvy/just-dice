@@ -1,0 +1,14 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "app.diceduel.game",
+      "sha256_cert_fingerprints": [
+        "0C:56:10:48:06:A8:FF:D2:65:57:15:2C:DB:5A:05:EE:B0:D0:B9:8F:AA:BC:C7:A2:54:EF:43:03:6A:19:F6:7C"
+      ]
+    }
+  }
+]

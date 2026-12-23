@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <uses-permission android:name="android.permission.INTERNET" />
+
+    <!-- Lets the app see the wallet apps on the phone. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="solana-wallet" />
+        </intent>
+    </queries>
+
+    <application android:networkSecurityConfig="@xml/dice_chain_network">
+        <meta-data
+            android:name="org.godotengine.plugin.v2.DiceChain"
+            android:value="app.diceduel.chain.DiceChain" />
+
+        <!-- Invite links. The site is also named in assets/chain/index.html, and it names this app in
+             web/public/.well-known/assetlinks.json. -->
+        <activity
+            android:name="app.diceduel.chain.InviteActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:noHistory="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter android:autoVerify="true">
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:host="dice-duel.weship.workers.dev" />
+                <data android:path="/" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

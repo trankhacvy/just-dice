@@ -6,7 +6,8 @@ A 1v1 dice duel for stakes on Solana devnet. The store build targets the Solana 
 | --- | --- |
 | `program/` | Pinocchio program (not Anchor), rules in `program/rules/`, magicsvm tests in `program/tests-svm/` |
 | `web/` | Wallet and chain client. Godot calls it through `window.duel` |
-| `godot/` | The game (`scenes/duel.tscn`), exported to web |
+| `godot/` | The game (`scenes/duel.tscn`), exported to web and Android |
+| `android/` | Godot plugin `DiceChain`: runs `web/src` in a hidden page and opens wallet apps. `android/build.sh` builds the APK |
 
 ## Commands
 
@@ -69,7 +70,7 @@ Work is tracked in GitHub Issues at `trankhacvy/just-dice`. Never use Linear in 
 - Write for players, not developers. Plain words, no chain terms, no explaining sentences. The only chain label is `DEVNET`.
 - Style reference: `godot/scripts/duel_ui.gd` (`DuelUi`) and `godot/scripts/duel_account.gd`.
 - Build from `DuelUi` helpers and the art in `godot/assets/ui/`. Never ship a raw default control.
-- The canvas is 720 x 1280, portrait.
+- The canvas is 720 x 1280, portrait. Taller phones show more above and below it: cover them with `DuelUi.veil`.
 - A screen shows every state: loading, empty, error, long text, many items.
 - Preview states without the chain with `?fake`. A new screen or flow is mocked there first.
 

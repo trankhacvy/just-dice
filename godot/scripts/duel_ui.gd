@@ -9,6 +9,11 @@ const GOOD := Color("7dffa8")
 const BAD := Color(1, 0.45, 0.4)
 const INK := Color(0.09, 0.05, 0.04, 0.96)
 
+## What the screens are laid out on. A taller phone shows more above and below it.
+const STAGE := Vector2(720, 1280)
+## Covers the tallest phone.
+const BLEED := Rect2(0, -640, 720, 2560)
+
 const FACE_KEYS := ["blank", "kiem", "phep", "khien", "hoi", "doc", "bomb"]
 const FACE_TITLES := ["Blank", "Sword", "Magic", "Shield", "Heal", "Poison", "Bomb"]
 const FACE_HINTS := ["Does nothing", "6 damage", "4 damage through shield", "+5 shield", "Heal 8",
@@ -45,6 +50,16 @@ static func picture(parent: Node, texture: Texture2D, rect: Rect2,
 	node.position = rect.position
 	node.size = rect.size
 	node.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(node)
+	return node
+
+
+## Darkens the whole screen.
+static func veil(parent: Node, color: Color) -> ColorRect:
+	var node := ColorRect.new()
+	node.color = color
+	node.position = BLEED.position
+	node.size = BLEED.size
 	parent.add_child(node)
 	return node
 

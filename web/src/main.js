@@ -1,10 +1,12 @@
 // Cầu nối giữa Godot và chain. Godot đọc window.duel.snapshot() và gọi window.duel.run().
 import "./engine.js";
+import "./steady-fetch.js";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { Buffer } from "buffer";
 import {
   Client, DISPLACED, EXPIRE, LANDING_MS, MEET, REMATCH_SECONDS, SESSION_BUDGET, SESSION_SECONDS,
 } from "./client.js";
+import { explain } from "./errors.js";
 import { FakeClient } from "./fake.js";
 import {
   FEE_SHARE, INVITED_START_SECONDS, MATCH_COST, Phase, QUEUED_START_SECONDS, STALL_SECONDS, WAITING,
@@ -20,6 +22,8 @@ const ASK_START_SECONDS = 60;
 const PAYOUT_LATE_MS = 8000;
 /** How long a reload waits for the remembered extension to register. */
 const WALLET_WAIT_MS = 1500;
+/** Where an invite opens. The Android app is no web page, so it names the site. */
+const SHARE_PAGE = window.DUEL_SITE ?? `${location.origin}${location.pathname}`;
 
 // ?player=2 tách khoá, để thử hai người chơi trên cùng một trình duyệt.
 const params = new URLSearchParams(location.search);
@@ -187,6 +191,33 @@ function dropInvite() {
   history.replaceState(null, "", url);
 }
 
+/** Opens an invite link while the app runs. A page that loads with one takes it from its address. */
+async function visit(match, key) {
+  const same = chain.match?.toBase58() === match && client === chain;
+  const held = chain.guestKey ? writeKey(chain.guestKey) : "";
+  // A link without its key may come first, and the full one after it.
+  if (same && (chain.seat >= 0 || held === key)) return;
+
+  const placed = chain.match && (chain.seat >= 0 || chain.placedAt);
+  if (placed && !chain.state?.settled) throw new Error("Finish your match first, then open the link again");
+
+  if (client === practice) await leave();
+  if (chain.match) await leave();
+
+  invite = match;
+  inviteKey = readKey(key);
+  await reopen(match);
+  checkInvite();
+}
+
+/** Says so when an invite leads nowhere. */
+function checkInvite() {
+  if (!invite || chain.match) return;
+
+  dropInvite();
+  throw new Error("This invite is no longer open");
+}
+
 /** Opens a match again if it is still ours to play, or ours to join. */
 async function reopen(address) {
   await chain.open(address, inviteKey);
@@ -246,11 +277,11 @@ const paying = (step) => async (...args) => {
 const lamports = (sol) => Math.round(sol * LAMPORTS_PER_SOL);
 
 const actions = {
-  signin: { label: "Check Phantom", run: (name) => signIn(name) },
+  signin: { label: "Check your wallet", run: (name) => signIn(name) },
   account: { label: "Switching account", run: (owner) => useAccount("wallet", owner) },
   logout: { label: "Logging out", run: logOut },
-  add: { label: "Check Phantom", run: paying((sol) => chain.fund(lamports(sol))) },
-  cashout: { label: "Check Phantom", run: paying(() => chain.cashOut()) },
+  add: { label: "Check your wallet", run: paying((sol) => chain.fund(lamports(sol))) },
+  cashout: { label: "Check your wallet", run: paying(() => chain.cashOut()) },
   practice: { label: "Starting", run: startPractice },
   find: { label: "Staking", run: paying((sol) => client.find(lamports(sol)).finally(remember)) },
   giveup: { label: "Refunding", run: paying(() => client.giveUp()) },
@@ -267,6 +298,7 @@ const actions = {
   retry: { label: "Asking the oracle again", run: () => client.retry() },
   claim: { label: "Claiming timeout", run: () => client.claim() },
   collect: { label: "Paying out", run: paying(() => client.collect()) },
+  visit: { label: "Opening the invite", run: visit },
   refresh: { label: "Reloading", run: () => client.refresh() },
   leave: { label: "", run: leave },
 };
@@ -280,7 +312,7 @@ async function run(name, ...args) {
     await action.run(...args);
   } catch (failure) {
     console.error(name, failure);
-    error = failure.message ?? String(failure);
+    error = explain(failure);
     await client.refresh().catch(() => {});
   }
   busy = "";
@@ -369,7 +401,7 @@ function snapshot() {
     feeShare: FEE_SHARE,
     payout: client.payout,
     invite: client.match && !client.state?.vsBot
-      ? `${location.origin}${location.pathname}?match=${client.match.toBase58()}${client.guestKey ? KEY_TAG + writeKey(client.guestKey) : ""}`
+      ? `${SHARE_PAGE}?match=${client.match.toBase58()}${client.guestKey ? KEY_TAG + writeKey(client.guestKey) : ""}`
       : "",
     match: matchSnapshot(),
   });
@@ -415,9 +447,16 @@ async function restore() {
 // The full link pasted over one without its key changes only the hash, which loads nothing.
 window.addEventListener("hashchange", () => location.hash.startsWith(KEY_TAG) && location.reload());
 
+/** The Android app calls this. A link that comes while a command runs waits for it. */
+function visitLater(match, key) {
+  if (busy) return setTimeout(visitLater, REFRESH_MS, match, key);
+  run("visit", match, key);
+}
+
 window.duel = {
   snapshot,
   run,
+  visit: visitLater,
   copy: (text) => navigator.clipboard?.writeText(text),
   open: (url) => window.open(url, "_blank"),
 };
@@ -425,7 +464,8 @@ window.duel = {
 // Giữ khoá trong lúc khôi phục để không lệnh nào chạy bằng nhầm ví.
 busy = "Loading";
 restore()
-  .catch((failure) => (error = failure.message))
+  .then(checkInvite)
+  .catch((failure) => (error = explain(failure)))
   .finally(() => (busy = ""));
 watch();
 watchBalance();

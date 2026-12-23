@@ -11,6 +11,9 @@ const HIT_FX := preload("res://scripts/hit_fx.gd")
 const HEAL_FX := preload("res://scripts/heal_fx.gd")
 const POISON_FX := preload("res://scripts/poison_fx.gd")
 
+## The edge of panel.png.
+const PANEL_COLOR := Color(0.105, 0.066, 0.045)
+
 const FOE_AT := Vector2(350, 940)
 const FOE_SCALE := 1.1
 ## Khi khay mở, quái lùi lên để vẫn thấy nó trúng đòn.
@@ -54,6 +57,9 @@ func _ready() -> void:
 	_foe.scale = Vector2.ONE * FOE_SCALE
 	add_child(_foe)
 
+	# The panels go on past the stage on a taller phone.
+	for rect in [Rect2(0, DuelUi.BLEED.position.y, 720, -DuelUi.BLEED.position.y), Rect2(0, 1280, 720, 640)]:
+		DuelUi.panel(self, rect, DuelUi.box(PANEL_COLOR, Color.TRANSPARENT, 0, 0))
 	var top := DuelUi.picture(self, load("res://assets/ui/panel.png"), Rect2(0, -29, 720, 311))
 	top.flip_v = true
 	DuelUi.picture(self, load("res://assets/ui/panel.png"), Rect2(0, 1060, 720, 311))

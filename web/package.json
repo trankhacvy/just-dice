@@ -7,6 +7,7 @@
     "devnet": "node test/devnet.mjs"
   },
   "dependencies": {
+    "@solana-mobile/wallet-standard-mobile": "^0.7.2",
     "@solana/web3.js": "^1.98.4",
     "@wallet-standard/app": "^1.1.1",
     "buffer": "^6.0.3"
